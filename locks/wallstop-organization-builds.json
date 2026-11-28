@@ -1,26 +1,38 @@
 {
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
-  "holder": null,
-  "holders": [],
-  "queue": [],
-  "reservations": [
+  "holder": {
+    "holderId": "Ambiguous-Interactive/IshoBoy:46177579474:unity-validation:isho-ci",
+    "repository": "Ambiguous-Interactive/IshoBoy",
+    "workflow": "Unity CI Validation",
+    "job": "unity-validation",
+    "runId": "46177579474",
+    "runAttempt": "1",
+    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/46177579474",
+    "queuedAt": "2026-11-28T19:03:33.922Z",
+    "acquiredAt": "2026-11-28T19:03:36.313Z",
+    "expiresAt": "2026-11-28T23:03:36.313Z",
+    "runnerId": "ELI-MACHINE",
+    "jobId": "141079834827"
+  },
+  "holders": [
     {
-      "reservationId": "34ede3d4-726c-49d2-94df-fff1da11ef9e",
-      "holderId": "Ambiguous-Interactive/unity-helpers:46177049561:unitypackage-smoke:unitypackage-smoke-46177049561",
-      "repository": "Ambiguous-Interactive/unity-helpers",
-      "workflow": "Unity Tests",
-      "job": "unitypackage-smoke",
-      "runId": "46177049561",
+      "holderId": "Ambiguous-Interactive/IshoBoy:46177579474:unity-validation:isho-ci",
+      "repository": "Ambiguous-Interactive/IshoBoy",
+      "workflow": "Unity CI Validation",
+      "job": "unity-validation",
+      "runId": "46177579474",
       "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/46177049561",
+      "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/46177579474",
+      "queuedAt": "2026-11-28T19:03:33.922Z",
+      "acquiredAt": "2026-11-28T19:03:36.313Z",
+      "expiresAt": "2026-11-28T23:03:36.313Z",
       "runnerId": "ELI-MACHINE",
-      "state": "cooldown",
-      "reason": "cleanup-confirmed",
-      "createdAt": "2026-11-28T19:03:08.107Z",
-      "availableAt": "2026-11-28T19:03:09.107Z"
+      "jobId": "141079834827"
     }
   ],
+  "queue": [],
+  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-11-28T19:03:08.107Z"
+  "updatedAt": "2026-11-28T19:03:36.313Z"
 }
