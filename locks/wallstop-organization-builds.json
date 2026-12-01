@@ -1,26 +1,38 @@
 {
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
-  "holder": null,
-  "holders": [],
-  "queue": [],
-  "reservations": [
+  "holder": {
+    "holderId": "Ambiguous-Interactive/DxMessaging:46689008030:process-cold:6000.6.0f1-process-cold",
+    "repository": "Ambiguous-Interactive/DxMessaging",
+    "workflow": "Unity Tests",
+    "job": "process-cold",
+    "runId": "46689008030",
+    "runAttempt": "1",
+    "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/46689008030",
+    "queuedAt": "2026-12-01T16:16:24.217Z",
+    "acquiredAt": "2026-12-01T16:16:27.785Z",
+    "expiresAt": "2026-12-01T20:16:27.785Z",
+    "runnerId": "DAD-MACHINE",
+    "jobId": "142791153663"
+  },
+  "holders": [
     {
-      "reservationId": "a12344db-1546-4ea0-bbaf-b94be528d036",
-      "holderId": "Ambiguous-Interactive/unity-helpers:46671381927:unity-tests:6000.5.2f1",
-      "repository": "Ambiguous-Interactive/unity-helpers",
-      "workflow": "Unity Compatibility",
-      "job": "unity-tests",
-      "runId": "46671381927",
+      "holderId": "Ambiguous-Interactive/DxMessaging:46689008030:process-cold:6000.6.0f1-process-cold",
+      "repository": "Ambiguous-Interactive/DxMessaging",
+      "workflow": "Unity Tests",
+      "job": "process-cold",
+      "runId": "46689008030",
       "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/46671381927",
+      "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/46689008030",
+      "queuedAt": "2026-12-01T16:16:24.217Z",
+      "acquiredAt": "2026-12-01T16:16:27.785Z",
+      "expiresAt": "2026-12-01T20:16:27.785Z",
       "runnerId": "DAD-MACHINE",
-      "state": "cooldown",
-      "reason": "cleanup-confirmed",
-      "createdAt": "2026-12-01T16:13:14.856Z",
-      "availableAt": "2026-12-01T16:13:15.856Z"
+      "jobId": "142791153663"
     }
   ],
+  "queue": [],
+  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-12-01T16:13:14.857Z"
+  "updatedAt": "2026-12-01T16:16:27.785Z"
 }
