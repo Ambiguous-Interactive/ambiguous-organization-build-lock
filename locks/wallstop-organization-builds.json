@@ -29,8 +29,12 @@
       "expiresAt": "2026-12-02T01:24:30.010Z",
       "runnerId": "DAD-MACHINE",
       "jobId": "143001820773"
-    },
+    }
+  ],
+  "queue": [],
+  "reservations": [
     {
+      "reservationId": "03a6d55d-7526-4459-bc57-03efb90cfd30",
       "holderId": "Ambiguous-Interactive/DxTerminal:46743650032:unity-tests:2021.3.45f1-package",
       "repository": "Ambiguous-Interactive/DxTerminal",
       "workflow": "Unity Tests",
@@ -38,15 +42,13 @@
       "runId": "46743650032",
       "runAttempt": "1",
       "runUrl": "https://github.com/Ambiguous-Interactive/DxTerminal/actions/runs/46743650032",
-      "queuedAt": "2026-12-01T21:25:59.957Z",
-      "acquiredAt": "2026-12-01T21:26:01.696Z",
-      "expiresAt": "2026-12-02T01:26:01.696Z",
       "runnerId": "ELI-MACHINE",
-      "jobId": "142987639211"
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-01T21:29:32.336Z",
+      "availableAt": "2026-12-01T21:29:33.336Z"
     }
   ],
-  "queue": [],
-  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-12-01T21:26:01.696Z"
+  "updatedAt": "2026-12-01T21:29:32.336Z"
 }
