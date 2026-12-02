@@ -151,3 +151,15 @@ already tracks YAML compatibility and #255 already tracks attestation drift.
   passed every job.
 - The release and registry checks are specific to this refresh. Existing
   pin and checksum rules cover the durable contract.
+
+## Audit closeout
+
+- DxMessaging#912 passed the all-modes and process-cold Unity jobs and the
+  required aggregate in run 46808836904. It merged at
+  `b09aeed7390ecafcf238dd30584150fca5302f0a`. Post-merge CI run 46818109362
+  passed. The default-branch attestation includes `Release Merge Guard`.
+- After both consumer merges, central run 46727875851, attempt 3, passed.
+  The live audit closed #255 with zero findings across 28 required checks.
+- The live rerun used the original audit revision. The audit implementation
+  and policy inputs match current main. The Go toolchain changed separately
+  and passed its hosted validation.

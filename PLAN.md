@@ -9,8 +9,6 @@ Open work only. Maintenance rules: [task-driven development](.llm/skills/task-dr
 - Enrollment drift (#113): address the reported DxAudio, DxMessaging, and
   DxTerminal workflow findings one consumer at a time. Eight expired
   unity-builder and unity-helpers exceptions await an owner re-review.
-- Merge-policy evidence (#255): merge DxMessaging#912 after required CI.
-  Verify both consumer attestations in a fresh organization audit.
 - Runner completion diagnostics (#425): locate the administrator-owned
   watchdog source and identify the installed build. Validate in DxMessaging.
 - Seat attribution (#223): use Unity portal evidence to determine whether peer
