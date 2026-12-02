@@ -112,3 +112,10 @@ already tracks YAML compatibility and #255 already tracks attestation drift.
   the repository-name thread, resolved with parser and registry evidence.
 - DxTerminal's revised description passed PR Copy Lint run 46809157072.
   DxMessaging's `Release Merge Guard` reported success on its PR head.
+- DxTerminal#397 passed Unity Tests run 46809002913, including
+  `Unity CI Success`. It merged at
+  `86124ecf7ac60f90ae94e5f44eaec0915d5e7cc5`. Git readback confirmed the
+  attestation on `master`. Post-merge Unity run 46810896328 was queued.
+- DxMessaging Unity Tests run 46808836904 passed runner registration
+  preflight. Both licensed jobs were still queued. Unity runs in DxAudio
+  and unity-helpers were also queued during the wait.
