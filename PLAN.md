@@ -6,9 +6,13 @@ Open work only. Maintenance rules: [task-driven development](.llm/skills/task-dr
 
 - Credential scope (#51): the owner keeps both Apps installed org-wide. The
   remaining work is the org-secret repository scope and the permission probe.
-- Enrollment drift (#113): eight expired unity-builder and unity-helpers
-  exceptions await an owner re-review. DxMessaging#794 fixes the eleven
-  DxMessaging shape findings.
+- Enrollment drift (#113): address the reported DxAudio, DxMessaging, and
+  DxTerminal workflow findings one consumer at a time. Eight expired
+  unity-builder and unity-helpers exceptions await an owner re-review.
+- Merge-policy evidence (#255): merge DxMessaging#912 and DxTerminal#397
+  after required CI. Verify a fresh organization audit.
+- Runner completion diagnostics (#425): locate the administrator-owned
+  watchdog source and identify the installed build. Validate in DxMessaging.
 - Seat attribution (#223): use Unity portal evidence to determine whether peer
   activation can invalidate an incumbent seat.
 - Shared-seat capacity (#83): prove independent returnable identities and both

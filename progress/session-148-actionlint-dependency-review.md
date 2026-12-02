@@ -54,3 +54,61 @@ The diff keeps dependency changes inside the isolated linter module. Review
 checked the upgraded APIs, resolved graph, and checksum changes. No production
 lock path or workflow changed. No durable knowledge edit is needed. #335
 already tracks YAML compatibility and #255 already tracks attestation drift.
+
+## Central pull request and merge
+
+- #426 head `d39d39ab17d73d61ea8abcddd39697c77a30d096`.
+- The full local verifier passed. Node reported 1,047 passes and six skips.
+- Build lock CI run 46808396104 passed all three platform jobs. OpenAI review
+  reported zero findings. CodeRabbit approved. No inline findings remained.
+- #426 merged at `92694fb9fdfce5e613448ed995ec9d6b7afaecf2`. Build lock
+  CI run 46808704233 passed all three jobs on the merge commit.
+
+## Merge-policy audit remediation
+
+- DxMessaging ruleset 17663217 now requires `Release Merge Guard` in addition
+  to the three attested checks. The owner identified Bot-Auto-Commit as the
+  bypass. PR DxMessaging#912 keeps the previously attested Integration
+  3977200 grant and adds the missing context.
+- The owner confirmed an empty bypass list for DxTerminal ruleset 28047556.
+  PR DxTerminal#397 publishes that list with the live `Unity CI Success`
+  required context.
+- A scratch probe called the central parser, evidence resolver, and analyzer
+  with the observed ruleset fields and the exact PR files. Both baselines
+  failed closed for the reported reason. Both candidates were complete with
+  zero findings. The live organization audit remains the post-merge gate.
+- DxMessaging queued licensed jobs for the attestation-only change because
+  it uses its own path filters. DxMessaging#913 tracks that gap.
+- DxTerminal's original PR copy failed lint. The repository's copy linter
+  passed on the revised title and body.
+- On DxTerminal#397, OpenAI review flagged the repository name. The central
+  registry and the actual ruleset identify the organization fork. The
+  scratch probe passed with that name. The reply records this evidence and
+  the review thread is resolved.
+
+## Runner completion hook source search
+
+- #425 remains open. DxMessaging#701 ties the completion timeout to the
+  administrator-installed `post-job.ps1`, after all four cleanup gates.
+- The accessible sibling repositories include runner bootstrap, host
+  prerequisite, and audit scripts. They do not supply the installed
+  watchdog source or installer. Some sibling Git trees required credentials.
+  An authenticated code search found watchdog references in IshoBoy.
+- IshoBoy#483 records access refusals in the same watchdog's pre-job path.
+  Its stack names `DockerRunnerWatchdog.RunnerGate` and the
+  `Global\DockerRunnerWatchdog.Maintenance` mutex. That does not establish
+  the holder or cause of the DxMessaging completion timeout.
+- Next evidence: the administrator-owned source and installed identity on
+  the validation host. DxMessaging can validate the installed result.
+
+## Consumer review scans
+
+- DxMessaging#912 head `4701bf82f02d3767249cf34be82d5bb263b39c3f`.
+  CodeRabbit reported its review limit in comment 7334765099. The review
+  scan found no prior CodeRabbit findings. OpenAI review reported zero.
+- DxTerminal#397 head `847d87d615b9c0e77bfed064db33696e3cd05b5c`.
+  CodeRabbit reported its review limit in comment 7334788876. The review
+  scan found no prior CodeRabbit findings. The only review finding was
+  the repository-name thread, resolved with parser and registry evidence.
+- DxTerminal's revised description passed PR Copy Lint run 46809157072.
+  DxMessaging's `Release Merge Guard` reported success on its PR head.
