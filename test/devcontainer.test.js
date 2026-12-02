@@ -35,18 +35,18 @@ test("dev container is portable, pinned, and editor-neutral", async () => {
   assert.equal(
     config.image,
     "mcr.microsoft.com/devcontainers/go@sha256:" +
-      "adc326255c019241228f9da4a1cb5d6a89abaaa0eb8d926a355b00af7daafd00"
+      "57d71ff964ee9ece1e8158b7379a5a0922f9a709a5aa2109115f7546be430bd7"
   );
   assert.equal(
     config.features["ghcr.io/devcontainers/features/github-cli:1.1.3"].version,
-    "2.102.0"
+    "2.106.0"
   );
-  assert.equal(config.features["ghcr.io/devcontainers/features/go:1.4.0"].version, "1.27.1");
-  assert.equal(config.features["ghcr.io/devcontainers/features/go:1.4.0"].golangciLintVersion, "2.14.0");
-  assert.equal(config.features["ghcr.io/devcontainers/features/node:2.1.0"].version, "24.21.0");
+  assert.equal(config.features["ghcr.io/devcontainers/features/go:1.4.1"].version, "1.27.4");
+  assert.equal(config.features["ghcr.io/devcontainers/features/go:1.4.1"].golangciLintVersion, "2.15.0");
+  assert.equal(config.features["ghcr.io/devcontainers/features/node:2.1.2"].version, "24.23.0");
   assert.equal(
-    config.features["ghcr.io/devcontainers/features/powershell:2.0.3"].version,
-    "7.6.6"
+    config.features["ghcr.io/devcontainers/features/powershell:2.0.4"].version,
+    "7.7.0"
   );
 
   for (const feature of Object.keys(config.features)) {
@@ -54,16 +54,16 @@ test("dev container is portable, pinned, and editor-neutral", async () => {
   }
   assert.deepEqual(Object.keys(lock.features).sort(), Object.keys(config.features).sort());
   const expectedFeatureDigests = {
-    "ghcr.io/devcontainers/features/common-utils:2.7.0":
-      "3f63bbee7418dc940d9e5e7ab93ef3049acfe4dba3085b17ee45fe307fdba4e5",
+    "ghcr.io/devcontainers/features/common-utils:2.7.2":
+      "08e5a6ad4b672301c2010944217aeea4f428a87f4349d9bbf8bc97211238674b",
     "ghcr.io/devcontainers/features/github-cli:1.1.3":
       "bd7ab48a832228f633239277552c30b353867fef2e5b037e064b4e64f0b843f2",
-    "ghcr.io/devcontainers/features/go:1.4.0":
-      "3b2c7acfdb24de88292283d10eb7517ccc45f60ae22a97030f1cf4fbd03634f3",
-    "ghcr.io/devcontainers/features/node:2.1.0":
-      "586c9a6f7dd40bd3ba2cd41e7f2f88dcc31fbe5d1442afcbf07ffbc66b686857",
-    "ghcr.io/devcontainers/features/powershell:2.0.3":
-      "460fb241f4f9e098a30f9e1ea4a6ac8cac8cdf5df89ba2edfcf177f66e17d8b7"
+    "ghcr.io/devcontainers/features/go:1.4.1":
+      "2f2ed290df9a5f1841340b14cb8a287cf0574a816967dd84dcfe42fdd97b897e",
+    "ghcr.io/devcontainers/features/node:2.1.2":
+      "20ac718cc67e7999a9d3fbb8387f1a3a5d53ecbd41fe7c075ebadb8e9b431b17",
+    "ghcr.io/devcontainers/features/powershell:2.0.4":
+      "34cd20ddd57ab8cc11cba8af7cc21314fbb28855d4dca50168f9a9bae2de51a7"
   };
   for (const [feature, digest] of Object.entries(expectedFeatureDigests)) {
     const featureVersion = feature.slice(feature.lastIndexOf(":") + 1);
@@ -87,44 +87,44 @@ test("dev container is portable, pinned, and editor-neutral", async () => {
   assert.doesNotMatch(config.postCreateCommand, /apt-get install[^;]*\bgh\b/);
   assert.match(
     config.postCreateCommand,
-    /go\.dev\/dl\/go1\.27\.1\.linux-\$\{go_arch\}\.tar\.gz/
+    /go\.dev\/dl\/go1\.27\.4\.linux-\$\{go_arch\}\.tar\.gz/
   );
   assert.match(
     config.postCreateCommand,
-    /amd64[\s\S]*go_sha=63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445/
+    /amd64[\s\S]*go_sha=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840/
   );
   assert.match(
     config.postCreateCommand,
-    /arm64[\s\S]*go_sha=3450b45a3f9ee8568792736a5c5e70a1f2e9b36c35a8f74958c03e51d7d92bec/
+    /arm64[\s\S]*go_sha=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92/
   );
   assert.match(
     config.postCreateCommand,
-    /nodejs\.org\/dist\/v24\.21\.0\/node-v24\.21\.0-linux-\$\{node_arch\}\.tar\.xz/
+    /nodejs\.org\/dist\/v24\.23\.0\/node-v24\.23\.0-linux-\$\{node_arch\}\.tar\.xz/
   );
   assert.match(
     config.postCreateCommand,
-    /amd64[\s\S]*node_sha=fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6/
+    /amd64[\s\S]*node_sha=2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369/
   );
   assert.match(
     config.postCreateCommand,
-    /arm64[\s\S]*node_sha=6ad1325edbdb5649c379b75a237147a666c95d4f9ae8d340fef2d1575d289ad2/
+    /arm64[\s\S]*node_sha=2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b/
   );
   assert.match(
     config.postCreateCommand,
-    /github\.com\/cli\/cli\/releases\/download\/v2\.102\.0\/gh_2\.102\.0_linux_\$\{gh_arch\}\.tar\.gz/
+    /github\.com\/cli\/cli\/releases\/download\/v2\.106\.0\/gh_2\.106\.0_linux_\$\{gh_arch\}\.tar\.gz/
   );
   assert.match(
     config.postCreateCommand,
-    /amd64[\s\S]*gh_sha=bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386/
+    /amd64[\s\S]*gh_sha=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033/
   );
   assert.match(
     config.postCreateCommand,
-    /arm64[\s\S]*gh_sha=7862c86c72f43df3a2d93ddde6f473285b4e2af61b494849846827e513ef6484/
+    /arm64[\s\S]*gh_sha=5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67/
   );
   assert.match(config.postCreateCommand, /echo "\$\{gh_sha\}  \/tmp\/gh\.tar\.gz" \| sha256sum -c -/);
   assert.match(
     config.postCreateCommand,
-    /install -m 0755 "\/tmp\/gh_2\.102\.0_linux_\$\{gh_arch\}\/bin\/gh" \/usr\/local\/bin\/gh/
+    /install -m 0755 "\/tmp\/gh_2\.106\.0_linux_\$\{gh_arch\}\/bin\/gh" \/usr\/local\/bin\/gh/
   );
   assert.equal(config.postStartCommand, "bash .devcontainer/scripts/post-start.sh");
 
