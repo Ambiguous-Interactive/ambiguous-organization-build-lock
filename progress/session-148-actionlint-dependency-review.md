@@ -98,6 +98,9 @@ already tracks YAML compatibility and #255 already tracks attestation drift.
   Its stack names `DockerRunnerWatchdog.RunnerGate` and the
   `Global\DockerRunnerWatchdog.Maintenance` mutex. That does not establish
   the holder or cause of the DxMessaging completion timeout.
+- DxTerminal post-merge job 143220659636 on ELI-MACHINE invoked the same
+  pre-job and post-job paths and completed. It did not report a source
+  identity or gate holder.
 - Next evidence: the administrator-owned source and installed identity on
   the validation host. DxMessaging can validate the installed result.
 
@@ -119,3 +122,32 @@ already tracks YAML compatibility and #255 already tracks attestation drift.
 - DxMessaging Unity Tests run 46808836904 passed runner registration
   preflight. Both licensed jobs were still queued. Unity runs in DxAudio
   and unity-helpers were also queued during the wait.
+- DxTerminal post-merge Unity run 46810896328 and its aggregate passed.
+  A new attempt of central audit run 46727875851 removed the DxTerminal
+  finding. The remaining finding was the stale DxMessaging attestation.
+  The audit still failed closed.
+
+## Validation tool update
+
+- #427 head `6b46a072cbd856e05bc8fd286326145a4a078228`.
+- The available validation updates were Go 1.27.4, setup-node v7.2.0,
+  Node 24.23.0, golangci-lint 2.15.0, GitHub CLI 2.106.0, and PowerShell
+  7.7.0. The base moved to the current Go 1.27 Bookworm build. Four
+  devcontainer Feature pins and their lock entries moved together.
+- The existing pin test failed with the old config and passed with the new
+  config. The full verifier passed with the new tools. Both fallback
+  architectures' Go, Node, and GitHub CLI archives matched their hashes.
+- Independent review found four available Feature updates and the newer base
+  image. A separate remediator verified their manifests and updated the
+  pins. The fresh independent review confirmed the fixes and found no new
+  issue. Both image platforms are present in the published OCI index.
+- CodeRabbit reported its review limit in comment 7335211164. The feedback
+  scan found no threads or previous CodeRabbit findings. OpenAI review
+  reported zero findings.
+- PR Build lock CI run 46812016532 passed all platform jobs. Development
+  container run 46812016549 passed both native image builds.
+- #427 merged at `e3e4f7cc531ffa42aff80b8ce3c975df040c02d2`. Post-merge
+  Build lock CI run 46812730151 and Development container run 46812729398
+  passed every job.
+- The release and registry checks are specific to this refresh. Existing
+  pin and checksum rules cover the durable contract.
