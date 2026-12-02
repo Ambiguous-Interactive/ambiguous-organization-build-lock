@@ -2,34 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/DxMessaging:46830929363:unity-tests:6000.6.0f1-standalone-all-modes",
-    "repository": "Ambiguous-Interactive/DxMessaging",
-    "workflow": "Unity Tests",
-    "job": "unity-tests",
-    "runId": "46830929363",
+    "holderId": "Ambiguous-Interactive/DxAudio:46839978693:webgl-build:6000.5.2f1-webgl",
+    "repository": "Ambiguous-Interactive/DxAudio",
+    "workflow": "WebGL Build",
+    "job": "webgl-build",
+    "runId": "46839978693",
     "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/46830929363",
-    "queuedAt": "2026-12-02T08:08:28.590Z",
-    "acquiredAt": "2026-12-02T08:08:31.700Z",
-    "expiresAt": "2026-12-02T12:08:31.700Z",
-    "runnerId": "DAD-MACHINE",
-    "jobId": "143287580097"
+    "runUrl": "https://github.com/Ambiguous-Interactive/DxAudio/actions/runs/46839978693",
+    "queuedAt": "2026-12-02T08:29:54.422Z",
+    "acquiredAt": "2026-12-02T08:29:56.107Z",
+    "expiresAt": "2026-12-02T12:29:56.107Z",
+    "runnerId": "ELI-MACHINE",
+    "jobId": "143317889219"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/DxMessaging:46830929363:unity-tests:6000.6.0f1-standalone-all-modes",
-      "repository": "Ambiguous-Interactive/DxMessaging",
-      "workflow": "Unity Tests",
-      "job": "unity-tests",
-      "runId": "46830929363",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/46830929363",
-      "queuedAt": "2026-12-02T08:08:28.590Z",
-      "acquiredAt": "2026-12-02T08:08:31.700Z",
-      "expiresAt": "2026-12-02T12:08:31.700Z",
-      "runnerId": "DAD-MACHINE",
-      "jobId": "143287580097"
-    },
     {
       "holderId": "Ambiguous-Interactive/DxAudio:46839978693:webgl-build:6000.5.2f1-webgl",
       "repository": "Ambiguous-Interactive/DxAudio",
@@ -46,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "ed387d3d-6b5b-47e3-9961-6718edab7800",
+      "holderId": "Ambiguous-Interactive/DxMessaging:46830929363:unity-tests:6000.6.0f1-standalone-all-modes",
+      "repository": "Ambiguous-Interactive/DxMessaging",
+      "workflow": "Unity Tests",
+      "job": "unity-tests",
+      "runId": "46830929363",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/46830929363",
+      "runnerId": "DAD-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-02T08:30:47.815Z",
+      "availableAt": "2026-12-02T08:30:48.815Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-02T08:29:56.107Z"
+  "updatedAt": "2026-12-02T08:30:47.815Z"
 }
