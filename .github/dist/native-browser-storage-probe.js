@@ -3,6 +3,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { TextDecoder } = require("node:util");
 
 const MAX_FIXTURE_BYTES = 32 * 1024;
 const SOURCE_DIGEST = "68aa4d9463f0246aa0748f2e6fc7740df73edbe72c79f4bef81e91100b9c03b7";
@@ -45,6 +46,12 @@ function readFixture(file) {
   }
 }
 
+function canonicalizeCheckedOutSource(bytes) {
+  // Unity Helpers checks C# out with CRLF. The source pin is the Git blob's LF digest.
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  return Buffer.from(text.replaceAll("\r\n", "\n"), "utf8");
+}
+
 function loadBrowserStorageProbe(env) {
   if (env["INPUT_BROWSER-STORAGE-PROBE"] !== "true") {
     return undefined;
@@ -52,9 +59,9 @@ function loadBrowserStorageProbe(env) {
   if (!path.isAbsolute(env.GITHUB_WORKSPACE || "")) {
     throw new Error("The BrowserStorage fixture requires an absolute workspace.");
   }
-  const source = readFixture(path.join(
+  const source = canonicalizeCheckedOutSource(readFixture(path.join(
     env.GITHUB_WORKSPACE, "native-probe-source", "Runtime", "Core", "Helper", "BrowserStorage.cs"
-  ));
+  )));
   if (crypto.createHash("sha256").update(source).digest("hex") !== SOURCE_DIGEST) {
     throw new Error("BrowserStorage source does not match the reviewed baseline.");
   }
@@ -119,6 +126,7 @@ function summarizeBrowserStorageEvidence(evidence) {
 }
 
 module.exports = {
+  canonicalizeCheckedOutSource,
   diagnoseBrowserStorageEvidence,
   loadBrowserStorageProbe,
   summarizeBrowserStorageEvidence

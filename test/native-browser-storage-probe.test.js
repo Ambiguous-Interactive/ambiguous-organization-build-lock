@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const {
+  canonicalizeCheckedOutSource,
   diagnoseBrowserStorageEvidence,
   loadBrowserStorageProbe,
   summarizeBrowserStorageEvidence
@@ -14,6 +15,14 @@ const {
 
 const SOURCE = "68aa4d9463f0246aa0748f2e6fc7740df73edbe72c79f4bef81e91100b9c03b7";
 const AVAILABLE = "BrowserStorage native available and raw-value checks passed.";
+
+test("the source pin uses blob line endings and preserves all other source content", () => {
+  const blob = Buffer.from("\uFEFF// café 雪\nclass Fixture {}\n");
+  const checkout = Buffer.from(blob.toString("utf8").replaceAll("\n", "\r\n"));
+  assert.deepEqual(canonicalizeCheckedOutSource(checkout), blob);
+  assert.deepEqual(canonicalizeCheckedOutSource(blob), blob);
+  assert.throws(() => canonicalizeCheckedOutSource(Buffer.from([0xff])));
+});
 
 function receipt(status) {
   const readable = { exitCode: 0, witness: [AVAILABLE], failures: [] };
