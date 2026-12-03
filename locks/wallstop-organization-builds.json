@@ -29,9 +29,7 @@
       "expiresAt": "2026-12-04T00:31:18.545Z",
       "runnerId": "mac-mini",
       "jobId": "144697205934"
-    }
-  ],
-  "queue": [
+    },
     {
       "holderId": "Ambiguous-Interactive/ambiguous-organization-build-lock:47230818794:linux:default",
       "repository": "Ambiguous-Interactive/ambiguous-organization-build-lock",
@@ -41,9 +39,13 @@
       "runAttempt": "1",
       "runUrl": "https://github.com/Ambiguous-Interactive/ambiguous-organization-build-lock/actions/runs/47230818794",
       "queuedAt": "2026-12-03T23:49:55.575Z",
+      "acquiredAt": "2026-12-03T23:51:32.764Z",
+      "expiresAt": "2026-12-04T00:31:32.764Z",
       "runnerId": "box-linux",
       "jobId": "144697209329"
-    },
+    }
+  ],
+  "queue": [
     {
       "holderId": "Ambiguous-Interactive/DxAudio:47228836763:unity-tests:6000.5.2f1-editmode",
       "repository": "Ambiguous-Interactive/DxAudio",
@@ -57,23 +59,7 @@
       "jobId": "144690475627"
     }
   ],
-  "reservations": [
-    {
-      "reservationId": "2862f6d3-805e-4950-a3c9-0dd24810a448",
-      "holderId": "Ambiguous-Interactive/IshoBoy:47228200850:unity-validation:isho-ci",
-      "repository": "Ambiguous-Interactive/IshoBoy",
-      "workflow": "Unity CI Validation",
-      "job": "unity-validation",
-      "runId": "47228200850",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47228200850",
-      "runnerId": "ELI-MACHINE",
-      "state": "cooldown",
-      "reason": "cleanup-confirmed",
-      "createdAt": "2026-12-03T23:51:29.430Z",
-      "availableAt": "2026-12-03T23:51:30.430Z"
-    }
-  ],
+  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-12-03T23:51:29.431Z"
+  "updatedAt": "2026-12-03T23:51:32.764Z"
 }
