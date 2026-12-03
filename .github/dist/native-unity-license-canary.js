@@ -226,7 +226,6 @@ function requireNativeResult({ env = process.env } = {}) {
 
 if (require.main === module) {
   const operations = new Map([
-    ["--preflight", preflightNativeCanary],
     ["--require-result", requireNativeResult],
     [undefined, runNativeCanary]
   ]);

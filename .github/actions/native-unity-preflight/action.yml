@@ -1,0 +1,12 @@
+name: Verify native Unity canary context
+description: Verify local native Editor identity before acquiring a Unity seat.
+inputs:
+  platform:
+    description: Expected physical runner platform. Use macos or linux.
+    required: true
+outputs:
+  ready:
+    description: True after verified native runner and Editor identity evidence.
+runs:
+  using: node24
+  main: ../../dist/native-unity-preflight.js
