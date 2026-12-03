@@ -20,6 +20,7 @@ const expectedWorkflowJobs = new Map([
   ["merge-policy-audit.yml", ["audit"]],
   ["onboard-unity-repository.yml", ["onboard"]],
   ["openai-review.yml", ["review"]],
+  ["qualify-native-unity-license.yml", ["runner-preflight", "macos", "linux", "fallback", "result"]],
   ["repin-consumer-locks.yml", ["repin"]],
   ["request-unity-enrollment-audit.yml", ["request"]],
   ["request-unity-repository-onboarding.yml", ["request"]],
@@ -66,6 +67,14 @@ const expectedWorkflowRunScriptSignatures = new Map([
     ]
   ],
   ["devcontainer.yml", []],
+  [
+    "qualify-native-unity-license.yml",
+    [
+      "node .github/dist/native-unity-license-canary.js --preflight",
+      "node .github/dist/native-unity-license-canary.js --preflight",
+      "node .github/dist/native-unity-license-canary.js --require-result"
+    ]
+  ],
   [
     "dx-unity-automation-audit.yml",
     [
@@ -1339,6 +1348,32 @@ test("all checked GitHub workflows expose expected parsable jobs", () => {
       `${workflow} must keep expected job structure visible to repository policy tests`
     );
   }
+});
+
+test("native canary jobs keep the same typed cleanup sequence and an exact fallback identity", () => {
+  const text = readWorkflow("qualify-native-unity-license.yml");
+  const macos = workflowJobStepMaps(text, "macos");
+  const linux = workflowJobStepMaps(text, "linux");
+  const comparableSteps = (steps) => steps.map((step) => ({ ...step, line: 0 }));
+  assert.deepEqual(comparableSteps(macos), comparableSteps(linux));
+  assert.equal(workflowHasTrigger(text, "workflow_dispatch"), true);
+  assert.equal(workflowHasTrigger(text, "pull_request"), false);
+  assert.equal(workflowHasTrigger(text, "push"), false);
+  const lock = macos.find((step) => step.id === "lock");
+  const canary = macos.find((step) => step.id === "canary");
+  const release = macos.find((step) => step.id === "release");
+  assert.equal(lock.with["lock-name"], "wallstop-organization-builds");
+  assert.equal(lock.with["require-resource-lifecycle"], "true");
+  assert.equal(canary.uses, "./.github/actions/native-unity-license-canary");
+  assert.match(canary.if, /!cancelled\(\).*steps\.lock\.outputs\.acquired == 'true'/);
+  assert.equal(release.if, "always()");
+  assert.equal(release.with["holder-id"], "${{ steps.lock.outputs.holder-id }}");
+  assert.equal(macos.at(-1).uses, "./.github/actions/require-confirmed-unity-cleanup");
+  const fallback = workflowJobStepMaps(text, "fallback").find((step) => step.id === "release");
+  assert.equal(fallback.with["holder-id"],
+    "${{ format('{0}:{1}:{2}:default', github.repository, github.run_id, inputs.platform) }}");
+  assert.equal(fallback.with["runner-id"], "${{ runner.name }}");
+  assert.equal(fallback.with["resource-cleanup-status"], "unknown");
 });
 
 test("every CI job has a bounded runtime", () => {
@@ -3088,6 +3123,7 @@ test("reap stale locks workflow is reaping-only and cannot cancel recovery", () 
   assert.ok(reapActionStep, "reap job must call the local reap-stale-locks action");
   assert.equal(reapActionStep.with["lock-name"], "wallstop-organization-builds");
   assert.equal(reapActionStep.with.operation, "reap");
+  assert.equal(reapActionStep.with["github-token"], "${{ github.token }}");
   assert.equal(reapActionStep.with["reservation-id"], undefined);
   assert.equal(reapActionStep.with["resource-safe"], undefined);
   assert.equal(reapActionStep.with["incident-id"], undefined);

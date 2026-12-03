@@ -562,6 +562,37 @@ authoritative timeline, read the lock-state history. Holder entries carry
 `queuedAt` and `acquiredAt`, so they show the exact acquire timing (session
 097 RCA for issue #278).
 
+## Native license qualification
+
+Run **Qualify native Unity license return** on protected `main`. Supply the
+full reviewed build-lock commit and choose one platform. The native job
+requires that exact commit. A hosted preflight checks runner access before
+the native job enters the queue. The lock runtime admits the two native
+jobs and the release-only hosted fallback for this protected workflow.
+The scheduled reaper reads evidence for central holders with its own
+repository token and uses the reader App for consumer holders.
+
+The macOS canary verifies the signed Unity 6000.5.2f1 Hub executable at the
+fixed system install path. It checks for an unused licensing context, a new
+serial license file, and the file's absence after return. The Linux canary
+uses the reviewed image digest, image ID, and Editor binary. It activates and returns in one owned container
+and verifies container cleanup. The workflow uses the existing organization
+lock. It checks the current resource lifecycle before activation and retains
+the exact-holder release, final cleanup gate, and hosted runner-loss fallback.
+
+The action classifies the exact bounded redacted return capture in memory. It
+records the return digest, completion status, and typed cleanup result without
+persisting the log on the runner. Activation evidence can flag an
+account-wide incident. It cannot establish a successful return. A benign
+shared-seat handoff can qualify for lock release while the native canary
+still requires positive entitlement and serial-return evidence.
+
+Keep the run ID, job, runner, exact workflow commit, return digest, and
+release outcome. Confirm the exact holder disappeared, the cooldown is
+coherent, and the lock has no residual quarantine or incident. Then run the
+organization enrollment audit. Use those results in the separate reviewed
+authorization before any consumer adopts the native workflow.
+
 ## Operator quick reference
 
 | State | Capacity effect | Required response |

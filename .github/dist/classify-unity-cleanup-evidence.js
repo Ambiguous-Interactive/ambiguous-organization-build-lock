@@ -811,17 +811,8 @@ function diagnosticTail(returnLog) {
     .join("\n");
 }
 
-function run({
-  inputs,
-  outputPath,
-  environment = process.env,
-  io = fs,
-  pathImpl = path,
-  randomBytes = crypto.randomBytes,
-  deleteByIdentity = identityBoundDeleteWindows,
-  log = console.log
-}) {
-  const defaults = {
+function unclassifiedEvidence() {
+  return {
     resourceSafe: false,
     cleanupStatus: "unknown",
     health: "healthy",
@@ -834,7 +825,78 @@ function run({
     classificationComplete: false,
     evidenceDigest: ZERO_DIGEST
   };
+}
+
+function classifyCapturedReturn(capture, outputPath, log = console.log) {
+  const defaults = unclassifiedEvidence();
   appendOutputs(outputPath, defaults);
+  const { evidence, activationEvidence, returnLogDigest } = capture;
+  if (activationEvidence !== undefined &&
+    (!Buffer.isBuffer(activationEvidence) || activationEvidence.length > MAX_EVIDENCE_TOTAL_BYTES)
+  ) {
+    throw new Error("Unity activation evidence exceeds its capture bound.");
+  }
+  const activationBlocked = activationEvidence !== undefined &&
+    ACCOUNT_BLOCKED_PATTERN.test(evidenceText(activationEvidence));
+  if (capture.captureComplete !== true) {
+    if (activationBlocked) {
+      const blocked = classifyEvidence({
+        commandCompleted: false,
+        captureComplete: false,
+        returnLog: Buffer.alloc(0),
+        supplemental: [activationEvidence]
+      });
+      const incomplete = { ...defaults, ...blocked };
+      appendOutputs(outputPath, incomplete);
+      return incomplete;
+    }
+    return defaults;
+  }
+  if (!Buffer.isBuffer(evidence) || evidence.length > MAX_EVIDENCE_TOTAL_BYTES ||
+    crypto.createHash("sha256").update(evidence).digest("hex") !== returnLogDigest
+  ) {
+    throw new Error("Unity return capture does not match its bounded digest.");
+  }
+  const commandCompleted = capture.commandCompleted === true;
+  if (commandCompleted && !Number.isSafeInteger(capture.exitCode)) {
+    throw new Error("A completed Unity return requires a signed integer exit code.");
+  }
+  const supplemental = activationBlocked ? [activationEvidence] : [];
+  const result = classifyEvidence({
+    exitCode: capture.exitCode,
+    returnLog: evidence,
+    supplemental,
+    commandCompleted,
+    captureComplete: true
+  });
+  const digest = crypto.createHash("sha256")
+    .update("return\0")
+    .update(evidence)
+    .update("\0");
+  if (activationBlocked) {
+    digest.update("supplemental-000\0").update(activationEvidence).update("\0");
+  }
+  const completed = {
+    ...result,
+    classificationComplete: true,
+    evidenceDigest: digest.digest("hex")
+  };
+  appendOutputs(outputPath, completed);
+  log(`Unity cleanup evidence classified: reason=${completed.reason} evidence-digest=${completed.evidenceDigest}`);
+  return completed;
+}
+
+function run({
+  inputs,
+  outputPath,
+  environment = process.env,
+  io = fs,
+  pathImpl = path,
+  randomBytes = crypto.randomBytes,
+  deleteByIdentity = identityBoundDeleteWindows,
+  log = console.log
+}) {
+  appendOutputs(outputPath, unclassifiedEvidence());
   const parsed = parseInputs(inputs);
   const target = resolveReturnEvidenceTarget(environment, parsed.returnLogPath, pathImpl);
   const targetIdentity = inspectReturnEvidenceTarget(target, io, pathImpl);
@@ -932,6 +994,7 @@ module.exports = {
   MAX_EVIDENCE_TOTAL_BYTES,
   MAX_VISITED_ENTRIES,
   claimConsumedReturnEvidence,
+  classifyCapturedReturn,
   classifyEvidence,
   collectEvidence,
   deleteClaimedReturnEvidence,

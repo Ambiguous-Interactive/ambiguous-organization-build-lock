@@ -32,8 +32,9 @@ inputs:
     default: "false"
   github-token:
     description: >-
-      Optional token with Actions read access on the lock repository. Status
-      uses it only to name the last successful scheduled reaper run. A caller
+      Optional token with Actions read access on the lock repository. Reaping
+      uses it for holders and queue entries from the central native canary.
+      Status uses it to name the last successful scheduled reaper run. A caller
       token from another repository cannot read that history, so status also
       reads anonymously, within GitHub's anonymous read limit. Status reads the
       public lock state without a credential and never writes.

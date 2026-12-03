@@ -973,6 +973,11 @@ request: `godot-tests.yml` and `llm-harness.yml` have unfiltered
 
 ## Canary
 
+The central [native license qualification](./operations-runbook.md#native-license-qualification)
+workflow measures native macOS and Linux return evidence from a reviewed
+build-lock commit. Consumer enrollment and immutable pin authorization are
+separate reviewed changes.
+
 Before enforcing the aggregate as required:
 
 1. Open a same-repository PR and confirm the licensed job starts without an
