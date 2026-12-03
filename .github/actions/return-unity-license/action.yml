@@ -8,10 +8,10 @@ inputs:
     description: Immutable runner.tool_cache context used to resolve the CI-managed Unity editor.
     required: true
   unity-email:
-    description: Unity account email passed only to the Unity editor process.
+    description: Unity account email used only for the Unity editor return process.
     required: true
   unity-password:
-    description: Unity account password passed only to the Unity editor process.
+    description: Unity account password used only for the Unity editor return process.
     required: true
   evidence-suffix:
     description: Short literal used to isolate evidence from other jobs in the same run.
