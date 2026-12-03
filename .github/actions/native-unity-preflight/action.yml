@@ -4,6 +4,10 @@ inputs:
   platform:
     description: Expected physical runner platform. Use macos or linux.
     required: true
+  browser-storage-probe:
+    description: Enable the fixed BrowserStorage Editor baseline for this native canary.
+    required: false
+    default: "false"
 outputs:
   ready:
     description: True after verified native runner and Editor identity evidence.

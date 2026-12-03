@@ -10,6 +10,11 @@ on:
         options:
           - macos
           - linux
+      browser-storage-probe:
+        description: Run the fixed BrowserStorage native Editor baseline
+        type: boolean
+        required: false
+        default: false
       expected-head-sha:
         description: Full reviewed build-lock main commit SHA
         required: true
@@ -46,11 +51,22 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.sha == inputs.expected-head-sha && inputs.platform == 'macos'
     name: Qualify the signed macOS Unity Editor
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 25
+    timeout-minutes: ${{ inputs.browser-storage-probe && 35 || 25 }}
     steps:
       - name: Check out the reviewed canary
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - name: Check out the reviewed BrowserStorage baseline
+        if: inputs.browser-storage-probe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ambiguous-Interactive/unity-helpers
+          ref: a809b292b67a1419895f7ee0afaaf571c64fc3ca
+          path: native-probe-source
+          sparse-checkout: Runtime/Core/Helper/BrowserStorage.cs
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Verify the native Editor context
@@ -58,6 +74,7 @@ jobs:
         uses: ./.github/actions/native-unity-preflight
         with:
           platform: ${{ inputs.platform }}
+          browser-storage-probe: ${{ inputs.browser-storage-probe }}
 
       - name: Validate the existing serial credentials
         uses: ./.github/actions/validate-unity-license
@@ -76,7 +93,7 @@ jobs:
           github-token: ${{ github.token }}
           runner-id: ${{ runner.name }}
           timeout-minutes: "10"
-          lease-minutes: "30"
+          lease-minutes: ${{ inputs.browser-storage-probe && '40' || '30' }}
           require-resource-lifecycle: "true"
           minimum-release-cooldown-seconds: "1"
         env:
@@ -91,6 +108,7 @@ jobs:
           unity-email: ${{ secrets.UNITY_EMAIL }}
           unity-password: ${{ secrets.UNITY_PASSWORD }}
           unity-serial: ${{ secrets.UNITY_SERIAL }}
+          browser-storage-probe: ${{ inputs.browser-storage-probe }}
 
       - name: Release the exact organization holder
         id: release
@@ -130,11 +148,22 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.sha == inputs.expected-head-sha && inputs.platform == 'linux'
     name: Qualify the pinned Linux Unity container
     runs-on: [self-hosted, Linux, X64, RAM-64GB, agent-sandbox]
-    timeout-minutes: 25
+    timeout-minutes: ${{ inputs.browser-storage-probe && 35 || 25 }}
     steps:
       - name: Check out the reviewed canary
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - name: Check out the reviewed BrowserStorage baseline
+        if: inputs.browser-storage-probe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ambiguous-Interactive/unity-helpers
+          ref: a809b292b67a1419895f7ee0afaaf571c64fc3ca
+          path: native-probe-source
+          sparse-checkout: Runtime/Core/Helper/BrowserStorage.cs
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Verify the native Editor context
@@ -142,6 +171,7 @@ jobs:
         uses: ./.github/actions/native-unity-preflight
         with:
           platform: ${{ inputs.platform }}
+          browser-storage-probe: ${{ inputs.browser-storage-probe }}
 
       - name: Validate the existing serial credentials
         uses: ./.github/actions/validate-unity-license
@@ -160,7 +190,7 @@ jobs:
           github-token: ${{ github.token }}
           runner-id: ${{ runner.name }}
           timeout-minutes: "10"
-          lease-minutes: "30"
+          lease-minutes: ${{ inputs.browser-storage-probe && '40' || '30' }}
           require-resource-lifecycle: "true"
           minimum-release-cooldown-seconds: "1"
         env:
@@ -175,6 +205,7 @@ jobs:
           unity-email: ${{ secrets.UNITY_EMAIL }}
           unity-password: ${{ secrets.UNITY_PASSWORD }}
           unity-serial: ${{ secrets.UNITY_SERIAL }}
+          browser-storage-probe: ${{ inputs.browser-storage-probe }}
 
       - name: Release the exact organization holder
         id: release

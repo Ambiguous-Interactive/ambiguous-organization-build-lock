@@ -156,6 +156,137 @@ test("residual or unreadable macOS licensing state leaves cleanup unknown", asyn
   }
 });
 
+test("macOS runs the owned BrowserStorage probe between activation and return", async (t) => {
+  const env = fixture(t);
+  const states = [
+    { present: false, issuedSerial: false },
+    { present: true, issuedSerial: true },
+    { present: false, issuedSerial: false }
+  ];
+  const probe = {
+    driver: Buffer.from("driver"),
+    managed: Buffer.from("managed"),
+    source: Buffer.from("source")
+  };
+  const calls = [];
+  const actual = await executeMacosCanary({
+    env,
+    verify: async () => {},
+    licenseState: () => states.shift(),
+    browserStorageProbe: probe,
+    preferenceRoot: env.RUNNER_TEMP,
+    log() {},
+    capture: async (options) => {
+      calls.push(options);
+      if (calls.length === 1) {
+        assert.ok(options.argumentsList.includes("-serial"));
+        return proof("");
+      }
+      if (calls.length === 2) {
+        assert.equal(options.executable, "/usr/bin/python3");
+        assert.equal(options.childEnvironment.WUH_NATIVE_EDITOR_LICENSE_ACQUIRED, "true");
+        assert.equal(options.childEnvironment["INPUT_UNITY-PASSWORD"], undefined);
+        const folder = path.dirname(options.argumentsList[0]);
+        assert.equal(fs.readFileSync(path.join(folder, "BrowserStorage.cs"), "utf8"), "source");
+        return proof('{"probe":"test receipt"}');
+      }
+      assert.ok(options.argumentsList.includes("-returnlicense"));
+      return proof(RETURN_PROOF);
+    }
+  });
+  assert.equal(calls.length, 3);
+  assert.equal(actual.browserStorageEvidence, '{"probe":"test receipt"}');
+  assert.equal(actual.evidence.toString("utf8"), RETURN_PROOF);
+  assert.equal(actual.canarySucceeded, true);
+  assert.deepEqual(fs.readdirSync(env.RUNNER_TEMP), []);
+});
+
+test("macOS removes owned probe preferences after an interrupted controller before returning", async (t) => {
+  const env = fixture(t);
+  const preferenceRoot = path.join(env.RUNNER_TEMP, "Preferences");
+  fs.mkdirSync(preferenceRoot);
+  const unrelated = "com.unrelated.plist";
+  fs.writeFileSync(path.join(preferenceRoot, unrelated), "keep");
+  const states = [
+    { present: false, issuedSerial: false },
+    { present: true, issuedSerial: true },
+    { present: false, issuedSerial: false }
+  ];
+  const probe = {
+    driver: Buffer.from("driver"),
+    managed: Buffer.from("managed"),
+    source: Buffer.from("source")
+  };
+  let scratch;
+  const actual = await executeMacosCanary({
+    env,
+    verify: async () => {},
+    licenseState: () => states.shift(),
+    browserStorageProbe: probe,
+    preferenceRoot,
+    log() {},
+    capture: async ({ executable, argumentsList, childEnvironment }) => {
+      if (argumentsList.includes("-serial")) {
+        return proof("");
+      }
+      if (executable === "/usr/bin/python3") {
+        const company = argumentsList[argumentsList.indexOf("--company") + 1];
+        assert.match(company, /^WuhBrowserStorage1134[a-f0-9]{32}$/);
+        scratch = childEnvironment.TMPDIR;
+        fs.mkdirSync(path.join(scratch, "retained-project"));
+        fs.writeFileSync(path.join(preferenceRoot, `com.${company}.Readable.plist`), "readable");
+        fs.writeFileSync(path.join(preferenceRoot, `com.${company}.Denied.plist`), "denied", { mode: 0 });
+        return { ...proof(""), commandCompleted: false };
+      }
+      assert.ok(argumentsList.includes("-returnlicense"));
+      assert.equal(fs.existsSync(scratch), false);
+      assert.deepEqual(fs.readdirSync(preferenceRoot), [unrelated]);
+      return proof(RETURN_PROOF);
+    }
+  });
+  assert.equal(actual.browserStorageEvidence, undefined);
+  assert.equal(actual.canarySucceeded, true);
+  assert.equal(actual.evidence.toString("utf8"), RETURN_PROOF);
+  assert.equal(states.length, 0);
+});
+
+test("macOS sweeps the other probe file when one owned name changes type", async (t) => {
+  const env = fixture(t);
+  const target = path.join(env.RUNNER_TEMP, "unrelated");
+  fs.writeFileSync(target, "keep");
+  const states = [
+    { present: false, issuedSerial: false },
+    { present: true, issuedSerial: true },
+    { present: false, issuedSerial: false }
+  ];
+  let denied;
+  const result = await executeMacosCanary({
+    env,
+    verify: async () => {},
+    licenseState: () => states.shift(),
+    browserStorageProbe: { driver: Buffer.alloc(1), managed: Buffer.alloc(1), source: Buffer.alloc(1) },
+    preferenceRoot: env.RUNNER_TEMP,
+    log() {},
+    capture: async ({ executable, argumentsList }) => {
+      if (argumentsList.includes("-serial")) {
+        return proof("");
+      }
+      if (executable === "/usr/bin/python3") {
+        const company = argumentsList[argumentsList.indexOf("--company") + 1];
+        fs.mkdirSync(path.join(env.RUNNER_TEMP, `com.${company}.Readable.plist`));
+        denied = path.join(env.RUNNER_TEMP, `com.${company}.Denied.plist`);
+        fs.writeFileSync(denied, "denied", { mode: 0 });
+        return proof("{}");
+      }
+      assert.equal(fs.existsSync(denied), false);
+      assert.equal(fs.readFileSync(target, "utf8"), "keep");
+      return proof(RETURN_PROOF);
+    }
+  });
+  assert.equal(result.browserStorageEvidence, undefined);
+  assert.equal(result.canarySucceeded, true);
+});
+
 test("native canary verifies the exact digest and leaves only typed action outputs", async (t) => {
   const env = fixture(t);
   const log = [];
