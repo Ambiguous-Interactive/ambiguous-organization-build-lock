@@ -70,8 +70,6 @@ const expectedWorkflowRunScriptSignatures = new Map([
   [
     "qualify-native-unity-license.yml",
     [
-      "node .github/dist/native-unity-license-canary.js --preflight",
-      "node .github/dist/native-unity-license-canary.js --preflight",
       "node .github/dist/native-unity-license-canary.js --require-result"
     ]
   ],
@@ -1359,9 +1357,16 @@ test("native canary jobs keep the same typed cleanup sequence and an exact fallb
   assert.equal(workflowHasTrigger(text, "workflow_dispatch"), true);
   assert.equal(workflowHasTrigger(text, "pull_request"), false);
   assert.equal(workflowHasTrigger(text, "push"), false);
+  const preflight = macos.find((step) => step.uses === "./.github/actions/native-unity-preflight");
+  assert.ok(preflight, "native preflight must use the runner-owned action runtime");
+  assert.equal(preflight.env, undefined);
+  assert.deepEqual(preflight.with, { platform: "${{ inputs.platform }}" });
+  assert.ok(macos.indexOf(preflight) < macos.findIndex((step) => step.id === "lock"));
+  assert.equal(macos.some((step) => step.uses?.startsWith("actions/setup-node@")), false);
   const lock = macos.find((step) => step.id === "lock");
   const canary = macos.find((step) => step.id === "canary");
   const release = macos.find((step) => step.id === "release");
+  assert.equal(lock.if, "steps.native-preflight.outputs.ready == 'true'");
   assert.equal(lock.with["lock-name"], "wallstop-organization-builds");
   assert.equal(lock.with["require-resource-lifecycle"], "true");
   assert.equal(canary.uses, "./.github/actions/native-unity-license-canary");

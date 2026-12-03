@@ -53,13 +53,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-
       - name: Verify the native Editor context
-        run: node .github/dist/native-unity-license-canary.js --preflight
+        id: native-preflight
+        uses: ./.github/actions/native-unity-preflight
+        with:
+          platform: ${{ inputs.platform }}
 
       - name: Validate the existing serial credentials
         uses: ./.github/actions/validate-unity-license
@@ -71,6 +69,7 @@ jobs:
 
       - name: Acquire an organization Unity seat
         id: lock
+        if: steps.native-preflight.outputs.ready == 'true'
         uses: ./.github/actions/acquire-build-lock
         with:
           lock-name: wallstop-organization-builds
@@ -138,13 +137,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-
       - name: Verify the native Editor context
-        run: node .github/dist/native-unity-license-canary.js --preflight
+        id: native-preflight
+        uses: ./.github/actions/native-unity-preflight
+        with:
+          platform: ${{ inputs.platform }}
 
       - name: Validate the existing serial credentials
         uses: ./.github/actions/validate-unity-license
@@ -156,6 +153,7 @@ jobs:
 
       - name: Acquire an organization Unity seat
         id: lock
+        if: steps.native-preflight.outputs.ready == 'true'
         uses: ./.github/actions/acquire-build-lock
         with:
           lock-name: wallstop-organization-builds
