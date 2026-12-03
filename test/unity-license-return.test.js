@@ -6,7 +6,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { EventEmitter } = require("node:events");
+const { execFileSync, spawn } = require("node:child_process");
+const { EventEmitter, once } = require("node:events");
 const { PassThrough } = require("node:stream");
 const { setTimeout: delay } = require("node:timers/promises");
 
@@ -226,7 +227,6 @@ test("a signaled Unity return stays failed even when its capture has positive pr
     platform: "linux",
     spawnImpl,
     verifyEditor: async () => {},
-    killImpl() {},
     log() {},
     warn() {}
   }), /did not complete/);
@@ -573,6 +573,7 @@ test("darwin verification runs absolute codesign against the designated requirem
   assert.equal(calls[0].command, DARWIN_CODESIGN_PATH);
   assert.ok(path.isAbsolute(calls[0].command));
   assert.equal(calls[0].options.shell, false);
+  assert.notEqual(calls[0].options.detached, true);
   assert.deepEqual(calls[0].options.env, { PATH: "/usr/bin:/bin", TMPDIR: "/runner/temp" });
   assert.ok(calls[0].argumentsList.includes("--verify"));
   assert.ok(calls[0].argumentsList.includes("--strict"));
@@ -611,8 +612,8 @@ test("darwin verification is bounded and terminates a hung codesign", async () =
   const verifier = new EventEmitter();
   verifier.pid = 4321;
   verifier.exitCode = null;
-  verifier.kill = () => {
-    terminated.push("direct");
+  verifier.kill = (signal) => {
+    terminated.push(signal);
     return true;
   };
   /*
@@ -624,9 +625,6 @@ test("darwin verification is bounded and terminates a hung codesign", async () =
   */
   const verification = verifyUnityEditor("/opt/tool-cache/Unity.app/Contents/MacOS/Unity", {
     allowedTeamIDs: REVIEWED_TEAM,
-    killImpl: (pid, signal) => {
-      terminated.push(`${pid}:${signal}`);
-    },
     platform: "darwin",
     spawnImpl: () => verifier,
     timeoutMs: 5
@@ -637,8 +635,7 @@ test("darwin verification is bounded and terminates a hung codesign", async () =
   );
   await delay(50);
   assert.match((await outcome).message, /signature verification timed out/);
-  // The group, so a codesign that forked is not left behind on the runner.
-  assert.deepEqual(terminated, ["-4321:SIGTERM"]);
+  assert.deepEqual(terminated, ["SIGKILL"]);
 });
 
 test("a codesign that cannot start fails the darwin return closed", async () => {
@@ -657,40 +654,84 @@ test("a codesign that cannot start fails the darwin return closed", async () => 
   );
 });
 
-test("darwin termination signals the whole process group, not the editor alone", () => {
-  const signals = [];
-  const child = new EventEmitter();
-  child.pid = 5150;
-  child.exitCode = null;
-  child.kill = () => {
-    signals.push("direct");
-    return true;
-  };
-  terminateProcess(child, "darwin", () => {
-    throw new Error("darwin termination must not spawn a helper.");
-  }, {}, (pid, signal) => {
-    signals.push(`${pid}:${signal}`);
-  });
-  // A negative pid is the process group, which is what reaches descendants the
-  // editor left behind after its parent exited.
-  assert.deepEqual(signals, ["-5150:SIGTERM"]);
-});
+function processIsRunning(pid) {
+  try {
+    const state = execFileSync("/bin/ps", ["-p", String(pid), "-o", "stat="], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    }).trim();
+    return state !== "" && !state.startsWith("Z");
+  } catch (error) {
+    if (error.status === 1 && !error.stdout?.trim()) {
+      return false;
+    }
+    throw error;
+  }
+}
 
-test("a darwin group signal that fails falls back to the direct child kill", () => {
-  const signals = [];
-  const child = new EventEmitter();
-  child.pid = 5150;
-  child.exitCode = null;
-  child.kill = () => {
-    signals.push("direct");
-    return true;
-  };
-  terminateProcess(child, "darwin", () => {
-    throw new Error("darwin termination must not spawn a helper.");
-  }, {}, () => {
-    throw new Error("ESRCH");
+async function waitFor(finished, failure) {
+  const deadline = Date.now() + 2_000;
+  while (!finished()) {
+    assert.ok(Date.now() < deadline, failure);
+    await delay(10);
+  }
+}
+
+function fixturePID(file) {
+  const pid = Number(fs.readFileSync(file, "utf8"));
+  assert.ok(Number.isSafeInteger(pid) && pid > 1);
+  return pid;
+}
+
+for (const { description, redirect } of [
+  { description: "with open output pipes", redirect: "" },
+  { description: "with closed output pipes", redirect: " >/dev/null 2>&1" }
+]) {
+  test(`darwin return terminates a real orphan ${description}`, async (t) => {
+    if (process.platform === "win32") {
+      t.skip("Requires a POSIX process group");
+      return;
+    }
+
+    const item = fixture(t, `#!/bin/sh
+sleep 10${redirect} &
+echo "$!" > descendant.pid
+exit 0
+`, "darwin");
+    const result = await executeReturn({
+      env: item.env,
+      platform: "darwin",
+      verifyEditor: async () => {},
+      timeoutMs: 2_000,
+      terminationGraceMs: 1_000
+    });
+    const descendant = fixturePID(path.join(item.runnerTemp, "descendant.pid"));
+    await waitFor(() => !processIsRunning(descendant), "The Editor's descendant survived cleanup");
+    assert.equal(result.timedOut, false);
+    assert.equal(result.commandCompleted, false);
+    const outputs = fs.readFileSync(item.output, "utf8");
+    assert.ok(!outputs.includes("return-command-completed=true"));
+    assert.ok(!outputs.includes("return-exit-code="));
   });
-  assert.deepEqual(signals, ["direct"]);
+}
+
+test("a closed darwin group preserves the completed return evidence", async (t) => {
+  if (process.platform === "win32") {
+    t.skip("Requires a POSIX process group");
+    return;
+  }
+  const item = fixture(t, "#!/bin/sh\nprintf 'synthetic return evidence\\n'\n", "darwin");
+  const result = await run({
+    env: item.env,
+    platform: "darwin",
+    verifyEditor: async () => {},
+    log() {}
+  });
+  assert.equal(result.commandCompleted, true);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.captureComplete, true);
+  const evidence = fs.readFileSync(result.returnLogPath);
+  assert.equal(result.returnLogDigest, crypto.createHash("sha256").update(evidence).digest("hex"));
 });
 
 test("the darwin child environment is an allowlist that drops workflow control", () => {
@@ -735,85 +776,123 @@ test("an unsupported platform is refused rather than verified by another platfor
   }
 });
 
-/*
-  Cancellation, which is the cost `detached` introduced.
-
-  A detached child leads its own process group and is therefore outside the runner's
-  kill tree. So a cancelled workflow run terminates this Node process and leaves the
-  editor holding the paid seat -- the exact leak #153 exists to prevent, arriving
-  through the mechanism added to prevent it. Found by Cursor Bugbot on the pull
-  request that landed the Darwin path.
-
-  Both cases drive the real `executeReturn`, so they are red against the handler not
-  being installed and against it being installed on the platform that does not need it.
-*/
-
-test("a runner signal terminates the detached darwin editor before this process goes", async (t) => {
-  const item = fixture(t, "#!/bin/sh\nsleep 30\n", "darwin");
-  const signalled = [];
-  const child = new EventEmitter();
-  child.pid = 6100;
-  child.exitCode = null;
-  child.stdout = new EventEmitter();
-  child.stderr = new EventEmitter();
-  child.kill = () => {
-    signalled.push("direct");
-    return true;
-  };
-
-  const before = process.listenerCount("SIGTERM");
-  const pending = executeReturn({
-    env: item.env,
-    platform: "darwin",
-    spawnImpl: () => child,
-    verifyEditor: async () => {},
-    killImpl: (pid, signal) => {
-      signalled.push(`${pid}:${signal}`);
+for (const { outcome, signal } of [
+  { outcome: "runner cancellation", signal: "SIGTERM" },
+  { outcome: "action death", signal: "SIGKILL" },
+  { outcome: "timeout", signal: null }
+]) {
+  test(`a real darwin Editor group terminates on ${outcome}`, async (t) => {
+    if (process.platform === "win32") {
+      t.skip("Requires a POSIX process group");
+      return;
+    }
+    const item = fixture(t, `#!/bin/sh
+sleep 10 &
+echo "$!" > descendant.pid
+wait
+`, "darwin");
+    const descendantFile = path.join(item.runnerTemp, "descendant.pid");
+    const actionScript = `
+      const { executeReturn } = require(process.argv[1]);
+      executeReturn({
+        platform: "darwin",
+        verifyEditor: async () => {},
+        timeoutMs: Number(process.argv[2]),
+        terminationGraceMs: 1_000
+      }).then((result) => process.send(result), () => { process.exitCode = 1; });
+    `;
+    const action = spawn(process.execPath, [
+      "-e", actionScript, require.resolve("../.github/dist/return-unity-license.js"),
+      signal === null ? "2500" : "5000"
+    ], {
+      env: item.env,
+      shell: false,
+      stdio: ["ignore", "ignore", "ignore", "ipc"]
+    });
+    let result;
+    action.once("message", (message) => {
+      result = message;
+    });
+    const closed = once(action, "close");
+    try {
+      await waitFor(() => fs.existsSync(descendantFile) && fs.statSync(descendantFile).size > 0,
+        "The descendant never started");
+      const descendant = fixturePID(descendantFile);
+      assert.equal(processIsRunning(descendant), true);
+      if (signal !== null) {
+        assert.equal(action.kill(signal), true);
+      }
+      const [actionExit, actionSignal] = await closed;
+      await waitFor(() => !processIsRunning(descendant), "The Editor's descendant survived cleanup");
+      if (signal === "SIGKILL") {
+        assert.equal(actionSignal, "SIGKILL");
+        assert.equal(result, undefined);
+      } else {
+        assert.equal(actionExit, 0);
+        assert.equal(actionSignal, null);
+        assert.equal(result.timedOut, signal === null);
+        assert.equal(result.commandCompleted, false);
+        assert.equal(result.exitCode, signal === null ? 124 : 1);
+      }
+      const outputs = fs.readFileSync(item.output, "utf8");
+      assert.ok(!outputs.includes("return-command-completed=true"));
+      assert.ok(!outputs.includes("return-exit-code="));
+    } finally {
+      if (action.exitCode === null && action.signalCode === null) {
+        action.kill("SIGKILL");
+      }
     }
   });
+}
 
-  /*
-    Wait for the handler rather than for a fixed delay: it is installed only after
-    the child exists, and asserting on a race is how this case would go quietly
-    green. Bounded, because the mutation this case exists to catch -- installing no
-    handler at all -- makes the condition unreachable, and a test that hangs on its
-    own mutation reports nothing. It must fail, and say what it was waiting for.
-  */
-  const deadline = Date.now() + 2_000;
-  while (process.listenerCount("SIGTERM") === before) {
-    assert.ok(
-      Date.now() < deadline,
-      "executeReturn never installed a SIGTERM handler, so a cancelled run leaves the "
-        + "detached editor holding the seat"
-    );
-    await delay(1);
+for (const { label, lines, blocked } of [
+  {
+    label: "account incident",
+    lines: ["Unity error 20111"],
+    blocked: true
+  },
+  {
+    label: "positive return",
+    lines: [
+      "[Licensing::Module] Successfully returned the entitlement license",
+      "[Licensing::Client] Successfully returned ULF license with serial number : SC-ABCD-EFGH-IJKL-MNOP-QRST"
+    ],
+    blocked: false
   }
-
-  process.emit("SIGTERM");
-  const result = await pending;
-
-  // The editor was killed mid-return, so nothing it wrote is a verdict. Scoring this
-  // as a completion would set `return-command-completed=true` on a seat that never
-  // came back, which is the one direction this action must not fail in.
-  assert.equal(result.commandCompleted, false);
-  assert.equal(result.captureComplete, false);
-  const outputs = fs.readFileSync(item.output, "utf8");
-  assert.ok(
-    !outputs.includes("return-command-completed=true"),
-    `a cancelled return claimed completion: ${outputs}`
-  );
-  // The negative pid is the group, which is what reaches the editor the runner's
-  // tree kill can no longer see.
-  assert.ok(
-    signalled.includes("-6100:SIGTERM"),
-    `the editor's process group was never signalled: ${JSON.stringify(signalled)}`
-  );
-  assert.equal(
-    process.listenerCount("SIGTERM"),
-    before,
-    "the signal handler outlived the child, so it would signal a reused pid"
-  );
-});
+]) {
+  test(`signalled darwin Editor preserves ${label} evidence without completing`, async (t) => {
+    if (process.platform === "win32") {
+      t.skip("Requires a POSIX process group");
+      return;
+    }
+    const item = fixture(t, `#!/bin/sh
+printf '%s\\n' '${lines.join("\n")}'
+kill -TERM "$$"
+`, "darwin");
+    const result = await executeReturn({
+      env: item.env,
+      platform: "darwin",
+      verifyEditor: async () => {}
+    });
+    assert.equal(result.captureComplete, true);
+    assert.equal(result.commandCompleted, false);
+    assert.equal(result.terminatedBySignal, true);
+    const returnLog = fs.readFileSync(result.returnLogPath);
+    assert.equal(result.returnLogDigest, crypto.createHash("sha256").update(returnLog).digest("hex"));
+    const verdict = classifyEvidence({
+      exitCode: null,
+      returnLog,
+      supplemental: [],
+      commandCompleted: result.commandCompleted,
+      captureComplete: result.captureComplete
+    });
+    assert.equal(verdict.resourceSafe, false);
+    assert.equal(verdict.health, blocked ? "blocked" : "healthy");
+    if (blocked) {
+      assert.equal(verdict.reason, "unity-account-limit-20111");
+    }
+  });
+}
 
 test("the windows return installs no signal handler, because its child is in the tree", async (t) => {
   const item = fixture(t, "@echo off\r\n");
@@ -841,52 +920,71 @@ test("the windows return installs no signal handler, because its child is in the
   await pending;
 });
 
-test("a darwin spawn error releases the handlers and terminates the group", async (t) => {
-  /*
-    Cursor Bugbot, on the pull request that added the handlers. The `error` path was a
-    third inline copy of settle's bookkeeping and released no listeners, so they would
-    outlive the child and later signal a reused pid. `error` can also arrive after a
-    successful spawn, in which case a detached editor is running with the seat.
-  */
-  const item = fixture(t, "#!/bin/sh\nsleep 30\n", "darwin");
-  const signalled = [];
+test("a darwin supervisor error aborts the group and removes the signal handlers", async (t) => {
+  const item = fixture(t, "#!/bin/sh\nexit 0\n", "darwin");
   const child = new EventEmitter();
-  child.pid = 6300;
-  child.exitCode = null;
-  child.stdout = new EventEmitter();
-  child.stderr = new EventEmitter();
-  child.kill = () => {
-    signalled.push("direct");
-    return true;
+  child.connected = true;
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  const requests = [];
+  child.send = (request, callback) => {
+    requests.push(request);
+    callback();
+    if (request === "abort") {
+      process.nextTick(() => child.emit("close", null, "SIGKILL"));
+    } else {
+      process.nextTick(() => child.emit("error", new Error("supervisor failed")));
+    }
+  };
+  const listenersBefore = process.listenerCount("SIGTERM");
+  await assert.rejects(executeReturn({
+    env: item.env,
+    platform: "darwin",
+    spawnImpl: () => child,
+    verifyEditor: async () => {}
+  }), /supervisor failed/);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1], "abort");
+  assert.equal(process.listenerCount("SIGTERM"), listenersBefore);
+});
+
+test("darwin return abandons an unfinished capture after the termination grace", async (t) => {
+  const item = fixture(t, "#!/bin/sh\nexit 0\n", "darwin");
+  const child = new EventEmitter();
+  child.connected = true;
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.disconnect = () => {
+    child.connected = false;
+  };
+  let aborts = 0;
+  let unrefs = 0;
+  child.send = (request, callback) => {
+    if (request === "abort") {
+      aborts++;
+    }
+    callback();
+  };
+  child.unref = () => {
+    unrefs++;
   };
 
-  const before = process.listenerCount("SIGTERM");
   const pending = executeReturn({
     env: item.env,
     platform: "darwin",
     spawnImpl: () => child,
     verifyEditor: async () => {},
-    killImpl: (pid, signal) => {
-      signalled.push(`${pid}:${signal}`);
-    }
+    timeoutMs: 5,
+    terminationGraceMs: 5
   });
-
-  const deadline = Date.now() + 2_000;
-  while (process.listenerCount("SIGTERM") === before) {
-    assert.ok(Date.now() < deadline, "executeReturn never installed a SIGTERM handler");
-    await delay(1);
-  }
-
-  child.emit("error", new Error("spawn failed after the editor started"));
-  await assert.rejects(pending, /spawn failed after the editor started/);
-
-  assert.equal(
-    process.listenerCount("SIGTERM"),
-    before,
-    "the signal handlers outlived a failed spawn, so they would signal a reused pid"
-  );
-  assert.ok(
-    signalled.includes("-6300:SIGTERM"),
-    `a failed spawn left the editor group unsignalled: ${JSON.stringify(signalled)}`
-  );
+  await delay(50);
+  const result = await pending;
+  assert.equal(result.timedOut, true);
+  assert.equal(result.captureComplete, false);
+  assert.equal(result.commandCompleted, false);
+  assert.equal(aborts, 1);
+  assert.equal(child.connected, false);
+  assert.equal(child.stdout.destroyed, true);
+  assert.equal(child.stderr.destroyed, true);
+  assert.equal(unrefs, 1);
 });

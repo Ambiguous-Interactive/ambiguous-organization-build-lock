@@ -13,6 +13,7 @@ const DEFAULT_VERIFY_TIMEOUT_MS = 30_000;
 const TERMINATION_GRACE_MS = 30_000;
 const WINDOWS_SYSTEM_ROOT = "C:\\Windows";
 const DARWIN_CODESIGN_PATH = "/usr/bin/codesign";
+const DARWIN_RETURN_SUPERVISOR = path.join(__dirname, "darwin-unity-return-supervisor.js");
 const SUPPORTED_RETURN_PLATFORMS = new Set(["win32", "darwin"]);
 const EDITOR_LAYOUTS = new Set(["canonical", "ci-managed-alternate"]);
 const UNITY_SIGNER_THUMBPRINTS = new Set([
@@ -225,7 +226,7 @@ async function verifyDarwinUnityEditor(executable, options = {}) {
         return;
       }
       settled = true;
-      terminateProcess(verifier, "darwin", spawnImpl, environment, options.killImpl);
+      terminateProcess(verifier, "darwin", spawnImpl, environment);
       reject(new Error("Unity editor signature verification timed out."));
     }, timeoutMs);
     timeout.unref?.();
@@ -351,44 +352,8 @@ function removeEvidenceDirectory(directory, io = fs) {
   io.rmSync(directory, { recursive: true, force: false });
 }
 
-function terminateProcess(child, platform, spawnImpl, environment, killImpl) {
+function terminateProcess(child, platform, spawnImpl, environment) {
   if (!child || child.exitCode !== null) {
-    return;
-  }
-  /*
-    taskkill /T's counterpart. The editor is spawned detached on Darwin, so it
-    leads its own process group and a negative pid signals the group -- the
-    editor and every descendant it left behind. Signalling the pid alone would
-    leave a hung child holding the seat after the parent exited, which is the
-    property #153 names.
-  */
-  if (platform === "darwin" && Number.isInteger(child.pid) && child.pid > 0) {
-    const kill = killImpl || process.kill.bind(process);
-    const signalGroup = (signal) => {
-      try {
-        kill(-child.pid, signal);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const fallback = () => {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // The caller will fail closed if the process does not exit.
-      }
-    };
-    if (!signalGroup("SIGTERM")) {
-      fallback();
-      return;
-    }
-    const escalation = setTimeout(() => {
-      if (!signalGroup("SIGKILL")) {
-        fallback();
-      }
-    }, 5_000);
-    escalation.unref?.();
     return;
   }
   if (platform === "win32" && Number.isInteger(child.pid) && child.pid > 0) {
@@ -504,15 +469,227 @@ function redactedEvidence(chunks, credentials) {
   return result;
 }
 
+async function verifyInstalledEditor(executable, {
+  io = fs,
+  childEnvironment,
+  platform,
+  spawnImpl = spawn,
+  verifyEditor = verifyUnityEditor,
+  allowedTeamIDs,
+  execPath
+}) {
+  const executableStat = io.lstatSync(executable);
+  if (executableStat.isSymbolicLink() || !executableStat.isFile()) {
+    throw new Error("The CI-managed Unity editor is not a regular file.");
+  }
+  assertNoReparsePath(executable, io);
+  await verifyEditor(executable, {
+    allowedTeamIDs,
+    environment: childEnvironment,
+    execPath,
+    platform,
+    spawnImpl
+  });
+}
+
+async function captureEditorCommand({
+  executable,
+  argumentsList,
+  childEnvironment,
+  runnerTemp,
+  credentials,
+  platform,
+  spawnImpl = spawn,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  terminationGraceMs = TERMINATION_GRACE_MS
+}) {
+  const supervised = platform === "darwin";
+  const chunks = [];
+  let evidenceBytes = 0;
+  let evidenceOverflow = false;
+  let timedOut = false;
+  let child;
+
+  const result = await new Promise((resolve, reject) => {
+    let settled = false;
+    let terminationStarted = false;
+    let terminationGrace;
+    let timeout;
+    let failure;
+    let editorExitCode = null;
+    const forwardedSignals = supervised ? ["SIGINT", "SIGTERM"] : [];
+    const onRunnerSignal = () => requestTermination();
+    const releaseSignalHandlers = () => {
+      for (const signal of forwardedSignals) {
+        try {
+          process.removeListener(signal, onRunnerSignal);
+        } catch {
+          // Nothing to release; the handler was never installed.
+        }
+      }
+    };
+
+    const settle = (value) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timeout);
+      clearTimeout(terminationGrace);
+      releaseSignalHandlers();
+      if (failure) {
+        reject(failure);
+      } else {
+        resolve(value);
+      }
+    };
+    const terminateChild = () => {
+      if (supervised) {
+        if (child.connected) {
+          child.send("abort", (error) => {
+            if (error && child.connected) {
+              child.disconnect();
+            }
+          });
+        }
+      } else {
+        terminateProcess(child, platform, spawnImpl, childEnvironment);
+      }
+    };
+    const fail = (error) => {
+      if (settled) {
+        return;
+      }
+      failure ??= error;
+      if (supervised) {
+        requestTermination();
+      } else {
+        terminateChild();
+        settle();
+      }
+    };
+    const requestTermination = () => {
+      if (terminationStarted) {
+        return;
+      }
+      terminationStarted = true;
+      terminateChild();
+      terminationGrace = setTimeout(() => {
+        settle({ code: null, signal: "termination-grace-expired" });
+        if (supervised) {
+          // A pipe can outlive the supervisor. Do not attest an unbounded capture.
+          if (child.connected) {
+            child.disconnect();
+          }
+          child.stdout.destroy();
+          child.stderr.destroy();
+          child.unref();
+        }
+      }, terminationGraceMs);
+      if (!supervised) {
+        terminationGrace.unref?.();
+      }
+    };
+    const spawnOptions = {
+      cwd: runnerTemp,
+      env: childEnvironment,
+      shell: false,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"]
+    };
+    child = supervised
+      ? spawnImpl(process.execPath, [DARWIN_RETURN_SUPERVISOR], {
+        ...spawnOptions,
+        detached: true,
+        stdio: [...spawnOptions.stdio, "ipc"]
+      })
+      : spawnImpl(executable, argumentsList, spawnOptions);
+
+    for (const signal of forwardedSignals) {
+      process.on(signal, onRunnerSignal);
+    }
+
+    const record = (chunk) => {
+      const data = Buffer.from(chunk);
+      if (evidenceBytes + data.length > MAX_EVIDENCE_BYTES) {
+        evidenceOverflow = true;
+        requestTermination();
+        return;
+      }
+      evidenceBytes += data.length;
+      chunks.push(data);
+    };
+    child.stdout.on("data", record);
+    child.stderr.on("data", record);
+    child.once("error", fail);
+    child.once("close", (code, signal) => {
+      if (!supervised) {
+        settle({ code, signal });
+        return;
+      }
+      const completed = !terminationStarted && code === 0 && signal === null && editorExitCode !== null;
+      settle({
+        code: completed ? editorExitCode : null,
+        signal: completed ? null : "return-process-incomplete",
+        completed,
+        streamsClosed: true
+      });
+    });
+
+    timeout = setTimeout(() => {
+      timedOut = true;
+      requestTermination();
+    }, timeoutMs);
+    timeout.unref?.();
+    if (supervised) {
+      child.once("message", (code) => {
+        if (Number.isSafeInteger(code)) {
+          editorExitCode = code;
+        }
+      });
+      child.send({ executable, argumentsList }, (error) => {
+        if (error) {
+          fail(new Error("Unity return supervisor could not receive the return request."));
+        }
+      });
+    }
+  });
+
+  const completed = supervised
+    ? result.completed === true
+    : result.signal !== "termination-grace-expired" &&
+      (child.exitCode !== null || result.code !== null || result.signal !== null);
+  const exitCode = timedOut ? 124 : result.code;
+  let evidence;
+  let returnLogDigest = "";
+  // Closed capture can report an account incident even if the command cannot certify cleanup.
+  let captureComplete = (completed || result.streamsClosed === true) && !evidenceOverflow;
+  if (captureComplete) {
+    try {
+      evidence = redactedEvidence(chunks, credentials);
+      returnLogDigest = crypto.createHash("sha256").update(evidence).digest("hex");
+    } catch {
+      captureComplete = false;
+      evidence = undefined;
+    }
+  }
+  return {
+    captureComplete,
+    commandCompleted: completed,
+    evidence,
+    evidenceOverflow,
+    exitCode: exitCode ?? 1,
+    returnLogDigest,
+    terminatedBySignal: typeof result.signal === "string" && result.signal !== "",
+    timedOut
+  };
+}
+
 async function executeReturn(options) {
   const env = options.env || process.env;
   const io = options.io || fs;
   const spawnImpl = options.spawnImpl || spawn;
   const platform = options.platform || process.platform;
-  const timeoutMs = options.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : options.timeoutMs;
-  const terminationGraceMs = options.terminationGraceMs === undefined
-    ? TERMINATION_GRACE_MS
-    : options.terminationGraceMs;
   const values = requiredInputs(env);
   const identity = runIdentity(env);
   const executable = editorPath(
@@ -531,18 +708,11 @@ async function executeReturn(options) {
   writeOutput(env, "return-command-completed", "false", options.appendFile);
   writeOutput(env, "evidence-capture-complete", "false", options.appendFile);
 
-  const executableStat = io.lstatSync(executable);
-  if (executableStat.isSymbolicLink() || !executableStat.isFile()) {
-    throw new Error("The CI-managed Unity editor is not a regular file.");
-  }
-  assertNoReparsePath(executable, io);
   const childEnvironment = editorEnvironment(env, identity.runnerTemp, platform);
-  const verifyEditor = options.verifyEditor || verifyUnityEditor;
-  await verifyEditor(executable, {
-    allowedTeamIDs: options.allowedTeamIDs,
-    environment: childEnvironment,
-    execPath: options.execPath,
-    killImpl: options.killImpl,
+  await verifyInstalledEditor(executable, {
+    ...options,
+    io,
+    childEnvironment,
     platform,
     spawnImpl
   });
@@ -562,172 +732,33 @@ async function executeReturn(options) {
     "-logFile",
     "-"
   ];
-  const chunks = [];
-  let evidenceBytes = 0;
-  let evidenceOverflow = false;
-  let timedOut = false;
-  let child;
-
-  const result = await new Promise((resolve, reject) => {
-    let settled = false;
-    let terminationStarted = false;
-    let terminationGrace;
-    let timeout;
-    /*
-      `detached` buys the group signal in terminateProcess, and it costs the one
-      thing that used to be free: a detached child leads its own process group and
-      is no longer inside the runner's kill tree. So a cancelled workflow run
-      terminates this Node process and leaves the editor running, holding the paid
-      seat -- which is the exact leak #153 exists to prevent, arriving through the
-      mechanism added to prevent it.
-
-      Windows does not need this: the child is not detached there, so the runner's
-      tree kill already reaches it, and taskkill /T is the timeout path's answer.
-
-      The handlers are removed on settle. A listener that outlives the child would
-      signal a pid this process no longer owns, and on a runner that pid is
-      reusable.
-    */
-    const forwardedSignals = platform === "darwin" ? ["SIGINT", "SIGTERM"] : [];
-    const onRunnerSignal = () => {
-      requestTermination();
-      settle({ code: null, signal: "runner-cancelled" });
-    };
-    const releaseSignalHandlers = () => {
-      for (const signal of forwardedSignals) {
-        try {
-          process.removeListener(signal, onRunnerSignal);
-        } catch {
-          // Nothing to release; the handler was never installed.
-        }
-      }
-    };
-
-    const settle = (value) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timeout);
-      clearTimeout(terminationGrace);
-      releaseSignalHandlers();
-      resolve(value);
-    };
-    /*
-      The rejection path is `settle`'s twin and has to do the same bookkeeping, which
-      is why it is a function rather than a third copy of it inline. Cursor Bugbot
-      found the inline copy releasing no listeners: they would outlive the child and
-      later signal a reused pid.
-
-      It terminates as well. `error` can arrive *after* a successful spawn, so a
-      detached editor may be running with the seat. `terminateProcess` checks the pid
-      and the exit code, so it is a no-op on a spawn that never started one.
-    */
-    const fail = (error) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timeout);
-      clearTimeout(terminationGrace);
-      releaseSignalHandlers();
-      terminateProcess(child, platform, spawnImpl, childEnvironment, options.killImpl);
-      reject(error);
-    };
-    const requestTermination = () => {
-      if (terminationStarted) {
-        return;
-      }
-      terminationStarted = true;
-      terminateProcess(child, platform, spawnImpl, childEnvironment, options.killImpl);
-      terminationGrace = setTimeout(
-        () => settle({ code: null, signal: "termination-grace-expired" }),
-        terminationGraceMs
-      );
-      terminationGrace.unref?.();
-    };
-    child = spawnImpl(executable, argumentsList, {
-      cwd: identity.runnerTemp,
-      // Its own process group on Darwin, so terminateProcess can reach every
-      // descendant with one signal. Inert on Windows, where taskkill /T walks
-      // the tree instead.
-      detached: platform === "darwin",
-      env: childEnvironment,
-      shell: false,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"]
-    });
-
-    for (const signal of forwardedSignals) {
-      process.on(signal, onRunnerSignal);
-    }
-
-    const record = (chunk) => {
-      const data = Buffer.from(chunk);
-      if (evidenceBytes + data.length > MAX_EVIDENCE_BYTES) {
-        evidenceOverflow = true;
-        requestTermination();
-        return;
-      }
-      evidenceBytes += data.length;
-      chunks.push(data);
-    };
-    child.stdout.on("data", record);
-    child.stderr.on("data", record);
-    child.once("error", fail);
-    child.once("close", (code, signal) => settle({ code, signal }));
-
-    timeout = setTimeout(() => {
-      timedOut = true;
-      requestTermination();
-    }, timeoutMs);
-    timeout.unref?.();
+  const { evidence, ...result } = await captureEditorCommand({
+    executable,
+    argumentsList,
+    childEnvironment,
+    runnerTemp: identity.runnerTemp,
+    credentials: [values.email, values.password],
+    platform,
+    spawnImpl,
+    timeoutMs: options.timeoutMs,
+    terminationGraceMs: options.terminationGraceMs
   });
-
-  /*
-    A close carrying a signal is still a close: the editor ran and ended, and the
-    classifier reads the evidence to decide what that meant. Two synthetic signals are
-    not closes at all and must never be scored as one -- the grace expiring, and the
-    runner cancelling us, where the editor was killed mid-return and nothing it wrote
-    is a verdict. Without `runner-cancelled` here, cancellation would set
-    `return-command-completed=true`, which is the one direction this action must not
-    fail in.
-  */
-  const NOT_A_COMPLETION = new Set(["termination-grace-expired", "runner-cancelled"]);
-  const completed = !NOT_A_COMPLETION.has(result.signal) &&
-    (child.exitCode !== null || result.code !== null || result.signal !== null);
-  const exitCode = timedOut ? 124 : result.code;
-  let evidence;
-  let returnLogDigest = "";
-  let captureComplete = completed && !evidenceOverflow;
-  if (captureComplete) {
+  if (result.captureComplete) {
     try {
-      evidence = redactedEvidence(chunks, [values.email, values.password]);
-      returnLogDigest = crypto.createHash("sha256").update(evidence).digest("hex");
       io.writeFileSync(returnLogPath, evidence, { flag: "wx" });
     } catch {
-      captureComplete = false;
+      result.captureComplete = false;
     }
   }
-  if (completed) {
+  if (result.commandCompleted) {
     writeOutput(env, "return-command-completed", "true", options.appendFile);
-    writeOutput(env, "return-exit-code", String(exitCode ?? 1), options.appendFile);
+    writeOutput(env, "return-exit-code", String(result.exitCode), options.appendFile);
   }
-  if (captureComplete) {
-    writeOutput(env, "return-log-digest", returnLogDigest, options.appendFile);
+  if (result.captureComplete) {
+    writeOutput(env, "return-log-digest", result.returnLogDigest, options.appendFile);
     writeOutput(env, "evidence-capture-complete", "true", options.appendFile);
   }
-
-  return {
-    captureComplete,
-    commandCompleted: completed,
-    evidenceOverflow,
-    exitCode: exitCode ?? 1,
-    returnLogPath,
-    returnLogDigest,
-    terminatedBySignal: typeof result.signal === "string" && result.signal !== "",
-    timedOut
-  };
+  return { ...result, returnLogPath };
 }
 
 async function run(options = {}) {
@@ -744,6 +775,11 @@ async function run(options = {}) {
     if (result.evidenceOverflow) {
       (options.warn || console.warn)(
         "::warning title=Unity return log exceeded capture limit::No digest was written, so the return evidence is incomplete."
+      );
+    }
+    if (result.timedOut) {
+      (options.warn || console.warn)(
+        "::warning title=Unity return timed out::The return did not complete before its deadline."
       );
     }
     throw new Error("Unity return did not complete with bounded successful evidence.");
@@ -776,6 +812,7 @@ module.exports = {
   UNITY_SIGNER_THUMBPRINTS,
   WINDOWS_SYSTEM_ROOT,
   assertNoReparsePath,
+  captureEditorCommand,
   darwinDesignatedRequirement,
   editorEnvironment,
   editorPath,
@@ -787,6 +824,7 @@ module.exports = {
   systemPowerShell,
   terminateProcess,
   verifyDarwinUnityEditor,
+  verifyInstalledEditor,
   verifyUnityEditor,
   workflowCommandData
 };
