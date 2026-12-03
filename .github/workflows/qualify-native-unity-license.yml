@@ -1,0 +1,260 @@
+name: Qualify native Unity license return
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Native runner platform to qualify
+        required: true
+        type: choice
+        options:
+          - macos
+          - linux
+      expected-head-sha:
+        description: Full reviewed build-lock main commit SHA
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: qualify-native-unity-license-${{ inputs.platform }}
+  cancel-in-progress: true
+
+jobs:
+  runner-preflight:
+    name: Verify native runner access
+    if: github.ref == 'refs/heads/main' && github.sha == inputs.expected-head-sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/check-unity-runner-availability
+        with:
+          reader-app-id: ${{ secrets.BUILD_LOCK_READER_APP_ID }}
+          reader-app-private-key: ${{ secrets.BUILD_LOCK_READER_APP_PRIVATE_KEY }}
+          required-label-sets: >-
+            ${{ inputs.platform == 'macos' && '[["self-hosted","macOS","ARM64"]]'
+            || '[["self-hosted","Linux","X64","RAM-64GB","agent-sandbox"]]' }}
+
+  macos:
+    needs: runner-preflight
+    if: github.ref == 'refs/heads/main' && github.sha == inputs.expected-head-sha && inputs.platform == 'macos'
+    name: Qualify the signed macOS Unity Editor
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 25
+    steps:
+      - name: Check out the reviewed canary
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Verify the native Editor context
+        run: node .github/dist/native-unity-license-canary.js --preflight
+
+      - name: Validate the existing serial credentials
+        uses: ./.github/actions/validate-unity-license
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_LICENSING_SERVER: ${{ secrets.UNITY_LICENSING_SERVER }}
+
+      - name: Acquire an organization Unity seat
+        id: lock
+        uses: ./.github/actions/acquire-build-lock
+        with:
+          lock-name: wallstop-organization-builds
+          github-token: ${{ github.token }}
+          runner-id: ${{ runner.name }}
+          timeout-minutes: "10"
+          lease-minutes: "30"
+          require-resource-lifecycle: "true"
+          minimum-release-cooldown-seconds: "1"
+        env:
+          BUILD_LOCK_APP_ID: ${{ secrets.BUILD_LOCK_APP_ID }}
+          BUILD_LOCK_APP_PRIVATE_KEY: ${{ secrets.BUILD_LOCK_APP_PRIVATE_KEY }}
+
+      - name: Activate, return and classify the license
+        id: canary
+        if: ${{ !cancelled() && steps.lock.outputs.acquired == 'true' }}
+        uses: ./.github/actions/native-unity-license-canary
+        with:
+          unity-email: ${{ secrets.UNITY_EMAIL }}
+          unity-password: ${{ secrets.UNITY_PASSWORD }}
+          unity-serial: ${{ secrets.UNITY_SERIAL }}
+
+      - name: Release the exact organization holder
+        id: release
+        if: always()
+        uses: ./.github/actions/release-build-lock
+        with:
+          lock-name: wallstop-organization-builds
+          holder-id: ${{ steps.lock.outputs.holder-id }}
+          runner-id: ${{ runner.name }}
+          resource-cleanup-status: ${{ steps.canary.outputs.resource-cleanup-status || 'unknown' }}
+          resource-health: ${{ steps.canary.outputs.resource-health || 'healthy' }}
+          resource-reason: ${{ steps.canary.outputs.resource-reason || 'return-terminated' }}
+        env:
+          BUILD_LOCK_APP_ID: ${{ secrets.BUILD_LOCK_APP_ID }}
+          BUILD_LOCK_APP_PRIVATE_KEY: ${{ secrets.BUILD_LOCK_APP_PRIVATE_KEY }}
+
+      - name: Require confirmed cleanup and release
+        if: always()
+        uses: ./.github/actions/require-confirmed-unity-cleanup
+        with:
+          acquired: ${{ steps.lock.outputs.acquired }}
+          classification-complete: ${{ steps.canary.outputs.classification-complete }}
+          cleanup-status: ${{ steps.canary.outputs.resource-cleanup-status }}
+          cleanup-health: ${{ steps.canary.outputs.resource-health }}
+          cleanup-reason: ${{ steps.canary.outputs.resource-reason }}
+          release-outcome: ${{ steps.release.outcome }}
+          cleanup-result: ${{ steps.release.outputs.cleanup-result }}
+          released: ${{ steps.release.outputs.released }}
+          release-health: ${{ steps.release.outputs.resource-health }}
+          release-reason: ${{ steps.release.outputs.resource-reason }}
+          reservation-state: ${{ steps.release.outputs.reservation-state }}
+          reservation-id: ${{ steps.release.outputs.reservation-id }}
+          incident-id: ${{ steps.release.outputs.incident-id }}
+
+  linux:
+    needs: runner-preflight
+    if: github.ref == 'refs/heads/main' && github.sha == inputs.expected-head-sha && inputs.platform == 'linux'
+    name: Qualify the pinned Linux Unity container
+    runs-on: [self-hosted, Linux, X64, RAM-64GB, agent-sandbox]
+    timeout-minutes: 25
+    steps:
+      - name: Check out the reviewed canary
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Verify the native Editor context
+        run: node .github/dist/native-unity-license-canary.js --preflight
+
+      - name: Validate the existing serial credentials
+        uses: ./.github/actions/validate-unity-license
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_LICENSING_SERVER: ${{ secrets.UNITY_LICENSING_SERVER }}
+
+      - name: Acquire an organization Unity seat
+        id: lock
+        uses: ./.github/actions/acquire-build-lock
+        with:
+          lock-name: wallstop-organization-builds
+          github-token: ${{ github.token }}
+          runner-id: ${{ runner.name }}
+          timeout-minutes: "10"
+          lease-minutes: "30"
+          require-resource-lifecycle: "true"
+          minimum-release-cooldown-seconds: "1"
+        env:
+          BUILD_LOCK_APP_ID: ${{ secrets.BUILD_LOCK_APP_ID }}
+          BUILD_LOCK_APP_PRIVATE_KEY: ${{ secrets.BUILD_LOCK_APP_PRIVATE_KEY }}
+
+      - name: Activate, return and classify the license
+        id: canary
+        if: ${{ !cancelled() && steps.lock.outputs.acquired == 'true' }}
+        uses: ./.github/actions/native-unity-license-canary
+        with:
+          unity-email: ${{ secrets.UNITY_EMAIL }}
+          unity-password: ${{ secrets.UNITY_PASSWORD }}
+          unity-serial: ${{ secrets.UNITY_SERIAL }}
+
+      - name: Release the exact organization holder
+        id: release
+        if: always()
+        uses: ./.github/actions/release-build-lock
+        with:
+          lock-name: wallstop-organization-builds
+          holder-id: ${{ steps.lock.outputs.holder-id }}
+          runner-id: ${{ runner.name }}
+          resource-cleanup-status: ${{ steps.canary.outputs.resource-cleanup-status || 'unknown' }}
+          resource-health: ${{ steps.canary.outputs.resource-health || 'healthy' }}
+          resource-reason: ${{ steps.canary.outputs.resource-reason || 'return-terminated' }}
+        env:
+          BUILD_LOCK_APP_ID: ${{ secrets.BUILD_LOCK_APP_ID }}
+          BUILD_LOCK_APP_PRIVATE_KEY: ${{ secrets.BUILD_LOCK_APP_PRIVATE_KEY }}
+
+      - name: Require confirmed cleanup and release
+        if: always()
+        uses: ./.github/actions/require-confirmed-unity-cleanup
+        with:
+          acquired: ${{ steps.lock.outputs.acquired }}
+          classification-complete: ${{ steps.canary.outputs.classification-complete }}
+          cleanup-status: ${{ steps.canary.outputs.resource-cleanup-status }}
+          cleanup-health: ${{ steps.canary.outputs.resource-health }}
+          cleanup-reason: ${{ steps.canary.outputs.resource-reason }}
+          release-outcome: ${{ steps.release.outcome }}
+          cleanup-result: ${{ steps.release.outputs.cleanup-result }}
+          released: ${{ steps.release.outputs.released }}
+          release-health: ${{ steps.release.outputs.resource-health }}
+          release-reason: ${{ steps.release.outputs.resource-reason }}
+          reservation-state: ${{ steps.release.outputs.reservation-state }}
+          reservation-id: ${{ steps.release.outputs.reservation-id }}
+          incident-id: ${{ steps.release.outputs.incident-id }}
+
+
+  fallback:
+    name: Recover an unrecorded native holder
+    if: >-
+      always() && github.ref == 'refs/heads/main' && github.sha == inputs.expected-head-sha
+      && (needs.macos.result != 'skipped' || needs.linux.result != 'skipped')
+    needs: [macos, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      cleanup-result: ${{ steps.release.outputs.cleanup-result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: release
+        uses: ./.github/actions/release-build-lock
+        with:
+          lock-name: wallstop-organization-builds
+          holder-id: ${{ format('{0}:{1}:{2}:default', github.repository, github.run_id, inputs.platform) }}
+          runner-id: ${{ runner.name }}
+          resource-cleanup-status: unknown
+          resource-health: healthy
+          resource-reason: return-terminated
+        env:
+          BUILD_LOCK_APP_ID: ${{ secrets.BUILD_LOCK_APP_ID }}
+          BUILD_LOCK_APP_PRIVATE_KEY: ${{ secrets.BUILD_LOCK_APP_PRIVATE_KEY }}
+
+  result:
+    name: Verify the selected native canary and fallback
+    if: always()
+    needs: [macos, linux, fallback]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require a successful canary and no unreleased holder
+        env:
+          REQUESTED: ${{ inputs.platform }}
+          EXPECTED_HEAD: ${{ inputs.expected-head-sha }}
+          MACOS_RESULT: ${{ needs.macos.result }}
+          LINUX_RESULT: ${{ needs.linux.result }}
+          FALLBACK_RESULT: ${{ needs.fallback.result }}
+          CLEANUP_RESULT: ${{ needs.fallback.outputs.cleanup-result }}
+        run: node .github/dist/native-unity-license-canary.js --require-result

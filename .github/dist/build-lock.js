@@ -546,6 +546,26 @@ function canonicalId(name, value) {
   return normalized;
 }
 
+function centralCanaryCaller(mode) {
+  const main = "refs/heads/main";
+  if (
+    process.env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+    process.env.GITHUB_REF !== main ||
+    process.env.GITHUB_REF_PROTECTED !== "true" ||
+    process.env.GITHUB_WORKFLOW_REF !==
+      `${LOCK_REPOSITORY}/.github/workflows/qualify-native-unity-license.yml@${main}` ||
+    !/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA || "") ||
+    process.env.GITHUB_WORKFLOW_SHA !== process.env.GITHUB_SHA
+  ) {
+    return false;
+  }
+  const job = process.env.GITHUB_JOB;
+  if (job === "macos" || job === "linux") {
+    return mode === "acquire" || mode === "release";
+  }
+  return job === "fallback" && mode === "release";
+}
+
 function authorizeCaller({
   lockName,
   lockRepository,
@@ -578,8 +598,8 @@ function authorizeCaller({
   if (mode === "reap" && repository !== LOCK_REPOSITORY && operation !== STATUS_OPERATION) {
     throw new Error("Only the lock repository may run the scheduled reaper.");
   }
-  if (mode !== "reap" && repository === LOCK_REPOSITORY) {
-    throw new Error("The lock repository is authorized only for the scheduled reaper.");
+  if (mode !== "reap" && repository === LOCK_REPOSITORY && !centralCanaryCaller(mode)) {
+    throw new Error("The lock repository is authorized only for the scheduled reaper or the protected native canary.");
   }
   return { ownerId, repositoryId, repository };
 }
@@ -2293,6 +2313,12 @@ async function getIdentityJobStatus(identity, observedAt, authToken, options = {
     conclusion: job.conclusion || "",
     jobId: String(job.id || "")
   };
+}
+
+function reaperEvidenceToken(config, repository) {
+  return repository === LOCK_REPOSITORY && config.githubToken
+    ? config.githubToken
+    : config.readerToken;
 }
 
 async function evaluateStale(holder, authToken, options = {}) {
@@ -4682,7 +4708,9 @@ async function reap(config, options = {}) {
       const holder = state.holders[index];
       let stale;
       try {
-        stale = await evaluateStale(holder, config.readerToken, { apiOptions: scanApiOptions });
+        stale = await evaluateStale(
+          holder, reaperEvidenceToken(config, holder.repository), { apiOptions: scanApiOptions }
+        );
       } catch (error) {
         if (reapDeadlineElapsed(error, scanSignal)) {
           keptHolders.push(...state.holders.slice(index));
@@ -4828,7 +4856,7 @@ async function reap(config, options = {}) {
         try {
           finished = await queueEntryIsFinished(
             { ...reservation, queuedAt: reservation.createdAt },
-            config.readerToken,
+            reaperEvidenceToken(config, reservation.repository),
             { apiOptions: scanApiOptions }
           );
         } catch (error) {
@@ -4947,7 +4975,9 @@ async function reap(config, options = {}) {
     for (let index = 0; index < state.queue.length; index++) {
       const entry = state.queue[index];
       try {
-        if (await queueEntryIsFinished(entry, config.readerToken, { apiOptions: scanApiOptions })) {
+        if (await queueEntryIsFinished(
+          entry, reaperEvidenceToken(config, entry.repository), { apiOptions: scanApiOptions }
+        )) {
           console.log(`Dropping completed queue entry ${entry.holderId}.`);
           completedQueueEntries.push(structuredClone(entry));
           queueScanIncomplete = Boolean(scanSignal && scanSignal.aborted);
@@ -5158,6 +5188,7 @@ module.exports = {
   readLockConfig,
   readerCredential,
   readerCredentialRequired,
+  reaperEvidenceToken,
   readState,
   release,
   releaseRetryApiOptions,

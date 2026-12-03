@@ -1,0 +1,34 @@
+name: Qualify native Unity license return
+description: Activate and return one Unity license in the same native context and classify the bounded evidence in memory.
+inputs:
+  unity-email:
+    description: Unity account email used for activation and return.
+    required: true
+  unity-password:
+    description: Unity account password used for activation and return.
+    required: true
+  unity-serial:
+    description: Serial used for the canary activation.
+    required: true
+outputs:
+  return-command-completed:
+    description: True only when the supervised return command observed a recorded exit.
+  return-exit-code:
+    description: Signed exit code of the completed return.
+  evidence-capture-complete:
+    description: True only when the action captured and verified the bounded return evidence in memory.
+  return-log-digest:
+    description: SHA-256 of the exact redacted return capture.
+  resource-cleanup-status:
+    description: Confirmed or unknown cleanup status.
+  resource-health:
+    description: Healthy or blocked account health.
+  resource-reason:
+    description: Stable allowlisted evidence reason.
+  classification-complete:
+    description: True only when bounded return evidence was verified and classified in memory.
+  evidence-digest:
+    description: SHA-256 of the bounded evidence used to classify cleanup.
+runs:
+  using: node24
+  main: ../../dist/native-unity-license-canary.js

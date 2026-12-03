@@ -824,6 +824,58 @@ test("authorization accepts canonical repositories owned by the organization", a
 });
 
 
+test("only reviewed main native canary jobs can use the central repository lock", async (t) => {
+  const central = "Ambiguous-Interactive/ambiguous-organization-build-lock";
+  const sha = "a".repeat(40);
+  const env = {
+    GITHUB_REPOSITORY: central,
+    GITHUB_REPOSITORY_ID: "1244796436",
+    GITHUB_REPOSITORY_OWNER_ID: "212056428",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_REF_PROTECTED: "true",
+    GITHUB_SHA: sha,
+    GITHUB_WORKFLOW_REF: `${central}/.github/workflows/qualify-native-unity-license.yml@refs/heads/main`,
+    GITHUB_WORKFLOW_SHA: sha
+  };
+  for (const [name, job, mode, deviation, accepted] of [
+    ["macOS lock", "macos", "acquire", {}, true],
+    ["Linux release", "linux", "release", {}, true],
+    ["hosted fallback", "fallback", "release", {}, true],
+    ["fallback cannot acquire", "fallback", "acquire", {}, false],
+    ["unexpected job cannot release", "result", "release", {}, false],
+    ["unprotected ref", "linux", "release", { GITHUB_REF_PROTECTED: "false" }, false],
+    ["push trigger", "macos", "acquire", { GITHUB_EVENT_NAME: "push" }, false],
+    ["other workflow", "macos", "acquire", { GITHUB_WORKFLOW_REF: `${central}/.github/workflows/ci.yml@refs/heads/main` }, false],
+    ["other ref", "macos", "acquire", { GITHUB_REF: "refs/heads/other" }, false],
+    ["other source", "macos", "acquire", { GITHUB_WORKFLOW_SHA: "b".repeat(40) }, false]
+  ]) {
+    await t.test(name, async () => {
+      await withEnvironment({ ...env, GITHUB_JOB: job, ...deviation }, () => {
+        const authorize = () => authorizeCaller({
+          lockName: "wallstop-organization-builds",
+          lockRepository: central,
+          mode
+        });
+        if (accepted) {
+          assert.equal(authorize().repository, central);
+        } else {
+          assert.throws(authorize, /scheduled reaper or the protected native canary/);
+        }
+      });
+    });
+  }
+});
+
+test("the reaper uses the central repository token only for its own run evidence", () => {
+  const { reaperEvidenceToken } = require("../.github/dist/build-lock.js");
+  const config = { githubToken: "central-read", readerToken: "consumers-read" };
+  const central = "Ambiguous-Interactive/ambiguous-organization-build-lock";
+  assert.equal(reaperEvidenceToken(config, central), "central-read");
+  assert.equal(reaperEvidenceToken(config, "Ambiguous-Interactive/unity-helpers"), "consumers-read");
+  assert.equal(reaperEvidenceToken({ ...config, githubToken: "" }, central), "consumers-read");
+});
+
 test("authorization separates lock-repository reaping from consumer lock operations", async () => {
   await withActionEnv({
     GITHUB_REPOSITORY: "Ambiguous-Interactive/ambiguous-organization-build-lock",
