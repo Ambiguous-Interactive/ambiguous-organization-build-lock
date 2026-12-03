@@ -2,34 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/ambiguous-organization-build-lock:47230818794:linux:default",
-    "repository": "Ambiguous-Interactive/ambiguous-organization-build-lock",
-    "workflow": "Qualify native Unity license return",
-    "job": "linux",
-    "runId": "47230818794",
+    "holderId": "Ambiguous-Interactive/DxAudio:47228836763:unity-tests:6000.5.2f1-editmode",
+    "repository": "Ambiguous-Interactive/DxAudio",
+    "workflow": "Unity Tests",
+    "job": "unity-tests",
+    "runId": "47228836763",
     "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/ambiguous-organization-build-lock/actions/runs/47230818794",
-    "queuedAt": "2026-12-03T23:49:55.575Z",
-    "acquiredAt": "2026-12-03T23:51:32.764Z",
-    "expiresAt": "2026-12-04T00:31:32.764Z",
-    "runnerId": "box-linux",
-    "jobId": "144697209329"
+    "runUrl": "https://github.com/Ambiguous-Interactive/DxAudio/actions/runs/47228836763",
+    "queuedAt": "2026-12-03T23:51:18.960Z",
+    "acquiredAt": "2026-12-03T23:51:56.083Z",
+    "expiresAt": "2026-12-04T03:51:56.083Z",
+    "runnerId": "DAD-MACHINE",
+    "jobId": "144690475627"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/ambiguous-organization-build-lock:47230818794:linux:default",
-      "repository": "Ambiguous-Interactive/ambiguous-organization-build-lock",
-      "workflow": "Qualify native Unity license return",
-      "job": "linux",
-      "runId": "47230818794",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/ambiguous-organization-build-lock/actions/runs/47230818794",
-      "queuedAt": "2026-12-03T23:49:55.575Z",
-      "acquiredAt": "2026-12-03T23:51:32.764Z",
-      "expiresAt": "2026-12-04T00:31:32.764Z",
-      "runnerId": "box-linux",
-      "jobId": "144697209329"
-    },
     {
       "holderId": "Ambiguous-Interactive/DxAudio:47228836763:unity-tests:6000.5.2f1-editmode",
       "repository": "Ambiguous-Interactive/DxAudio",
@@ -46,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "7c9ff567-b67c-4229-8319-90b7d97ad514",
+      "holderId": "Ambiguous-Interactive/ambiguous-organization-build-lock:47230818794:linux:default",
+      "repository": "Ambiguous-Interactive/ambiguous-organization-build-lock",
+      "workflow": "Qualify native Unity license return",
+      "job": "linux",
+      "runId": "47230818794",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/ambiguous-organization-build-lock/actions/runs/47230818794",
+      "runnerId": "box-linux",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-03T23:53:01.816Z",
+      "availableAt": "2026-12-03T23:53:02.816Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-03T23:51:56.084Z"
+  "updatedAt": "2026-12-03T23:53:01.816Z"
 }
