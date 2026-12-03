@@ -1,9 +1,16 @@
 "use strict";
 
+const { spawnSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { classifyCapturedReturn } = require("./classify-unity-cleanup-evidence");
+const {
+  diagnoseBrowserStorageEvidence,
+  loadBrowserStorageProbe,
+  summarizeBrowserStorageEvidence
+} = require("./native-browser-storage-probe");
 const {
   captureEditorCommand,
   editorEnvironment,
@@ -15,6 +22,7 @@ const DARWIN_EDITOR =
   "/Applications/Unity/Hub/Editor/6000.5.2f1/Unity.app/Contents/MacOS/Unity";
 
 const DARWIN_SERIAL_LICENSE = "/Library/Application Support/Unity/Unity_lic.ulf";
+const PYTHON = "/usr/bin/python3";
 
 function missingPath(error) {
   return error.code === "ENOENT";
@@ -78,9 +86,10 @@ async function preflightNativeCanary({
   licenseState = macosLicenseState,
   log = console.log
 } = {}) {
+  const browserStorageProbe = loadBrowserStorageProbe(env);
   if (platform === "linux") {
     const { preflightLinuxCanary } = require("./linux-unity-license-canary");
-    await preflightLinuxCanary();
+    await preflightLinuxCanary({ browserStorageProbe });
     log("Verified the pinned Linux Unity image in the local Docker cache.");
     return;
   }
@@ -89,14 +98,90 @@ async function preflightNativeCanary({
   }
   await verify(DARWIN_EDITOR, macosEditorOptions(env));
   requireCleanMacosState(licenseState);
+  if (browserStorageProbe) {
+    const python = spawnSync(PYTHON, ["--version"], { stdio: "ignore", timeout: 10_000 });
+    if (python.error || python.status !== 0) {
+      throw new Error("The reviewed BrowserStorage probe requires the system Python.");
+    }
+  }
   log("Verified the signed Unity 6000.5.2f1 Hub Editor and absent local licenses.");
+}
+
+function removeOwnedPreferenceFile(file) {
+  try {
+    if (!fs.lstatSync(file).isFile()) {
+      throw new Error("An owned BrowserStorage preference file changed type.");
+    }
+    fs.unlinkSync(file);
+  } catch (error) {
+    if (!missingPath(error)) {
+      throw error;
+    }
+  }
+}
+
+async function executeMacosBrowserStorageProbe(probe, options, capture, preferenceRoot) {
+  const company = "WuhBrowserStorage1134" + crypto.randomBytes(16).toString("hex");
+  const files = ["Readable", "Denied"].map((product) =>
+    path.join(preferenceRoot, `com.${company}.${product}.plist`)
+  );
+  for (const file of files) {
+    try {
+      fs.lstatSync(file);
+      throw new Error("The BrowserStorage preference domain is already in use.");
+    } catch (error) {
+      if (!missingPath(error)) {
+        throw error;
+      }
+    }
+  }
+  const scratch = fs.mkdtempSync(path.join(options.runnerTemp, "browser-storage-probe-"));
+  let evidence;
+  let cleanupFailed = false;
+  try {
+    const driver = path.join(scratch, "run_browser_storage_probe.py");
+    fs.writeFileSync(driver, probe.driver, { mode: 0o600 });
+    fs.writeFileSync(path.join(scratch, "BrowserStorage.cs"), probe.source, { mode: 0o600 });
+    fs.writeFileSync(path.join(scratch, "BrowserStorageProbe.cs"), probe.managed, { mode: 0o600 });
+    options.log(`BrowserStorage probe owns the macOS preference domain ${company}.`);
+    const result = await capture({
+      ...options,
+      executable: PYTHON,
+      argumentsList: [driver, "--editor", DARWIN_EDITOR, "--company", company],
+      childEnvironment: {
+        ...options.childEnvironment,
+        TMPDIR: scratch,
+        WUH_NATIVE_EDITOR_LICENSE_ACQUIRED: "true"
+      },
+      timeoutMs: 660_000
+    });
+    if (result.commandCompleted && [0, 1].includes(result.exitCode) && result.captureComplete) {
+      evidence = result.evidence.toString("utf8");
+    }
+  } finally {
+    try {
+      for (const file of files) {
+        try {
+          removeOwnedPreferenceFile(file);
+        } catch {
+          cleanupFailed = true;
+        }
+      }
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+  return cleanupFailed ? undefined : evidence;
 }
 
 async function executeMacosCanary({
   env = process.env,
   verify = verifyInstalledEditor,
   capture = captureEditorCommand,
-  licenseState = macosLicenseState
+  licenseState = macosLicenseState,
+  browserStorageProbe,
+  preferenceRoot = path.join(os.homedir(), "Library", "Preferences"),
+  log = console.log
 } = {}) {
   const [email, password, serial] = canaryCredentials(env);
   const options = {
@@ -112,6 +197,7 @@ async function executeMacosCanary({
   let returned;
   let activationArtifact = false;
   let localLicenseRemoved = false;
+  let browserStorageEvidence;
   let cancelled = false;
   const markCancelled = () => { cancelled = true; };
   process.on("SIGINT", markCancelled);
@@ -129,6 +215,17 @@ async function executeMacosCanary({
       activationArtifact = licenseState().issuedSerial;
     } catch {
       // A failed activation may have checked out a seat before losing evidence.
+    }
+    if (!cancelled && browserStorageProbe && activationArtifact &&
+      activation?.commandCompleted === true && activation.exitCode === 0
+    ) {
+      try {
+        browserStorageEvidence = await executeMacosBrowserStorageProbe(
+          browserStorageProbe, { ...options, log }, capture, preferenceRoot
+        );
+      } catch {
+        // The probe is separate from licensed cleanup and cannot suppress return.
+      }
     }
     try {
       await verify(DARWIN_EDITOR, options);
@@ -149,6 +246,7 @@ async function executeMacosCanary({
     activationEvidence: activation?.evidence,
     activationArtifact,
     localLicenseRemoved,
+    browserStorageEvidence,
     canarySucceeded: !cancelled && activation?.commandCompleted === true &&
       activation.captureComplete && activation.exitCode === 0 &&
       activationArtifact && localLicenseRemoved
@@ -167,13 +265,14 @@ async function runNativeCanary({
   }
   // Initialize unknown before paying for activation so abrupt cancellation cannot claim cleanup.
   classifyCapturedReturn({}, outputPath, log);
+  const browserStorageProbe = loadBrowserStorageProbe(env);
   let capture;
   if (platform === "darwin") {
-    capture = await runMacos({ env });
+    capture = await runMacos({ env, browserStorageProbe });
   } else if (platform === "linux") {
     canaryCredentials(env);
     const { executeLinuxCanary } = require("./linux-unity-license-canary");
-    capture = await executeLinuxCanary({ env });
+    capture = await executeLinuxCanary({ env, browserStorageProbe });
   } else {
     throw new Error("The native license canary requires macOS or Linux.");
   }
@@ -203,6 +302,16 @@ async function runNativeCanary({
     result.licensingCodeMatched === "400006"
   ) {
     throw new Error(`Unity license canary did not pass. Cleanup reason: ${result.reason}.`);
+  }
+  if (browserStorageProbe) {
+    const witness = summarizeBrowserStorageEvidence(capture.browserStorageEvidence);
+    if (!witness) {
+      const stage = diagnoseBrowserStorageEvidence(capture.browserStorageEvidence);
+      log(`BrowserStorage Editor baseline incomplete (${stage}).`);
+      throw new Error("The native Editor did not provide a complete BrowserStorage witness.");
+    }
+    const behavior = witness.distinguishesDenial ? "distinguished" : "reported-available";
+    log(`BrowserStorage Editor baseline: denied=${behavior} restored=true preferences-digest=${witness.preferencesDigest}`);
   }
   return result;
 }

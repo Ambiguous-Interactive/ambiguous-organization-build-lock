@@ -1360,7 +1360,16 @@ test("native canary jobs keep the same typed cleanup sequence and an exact fallb
   const preflight = macos.find((step) => step.uses === "./.github/actions/native-unity-preflight");
   assert.ok(preflight, "native preflight must use the runner-owned action runtime");
   assert.equal(preflight.env, undefined);
-  assert.deepEqual(preflight.with, { platform: "${{ inputs.platform }}" });
+  assert.deepEqual(preflight.with, {
+    platform: "${{ inputs.platform }}",
+    "browser-storage-probe": "${{ inputs.browser-storage-probe }}"
+  });
+  const source = macos.find((step) => step.name === "Check out the reviewed BrowserStorage baseline");
+  assert.equal(source.if, "inputs.browser-storage-probe");
+  assert.equal(source.with.repository, "Ambiguous-Interactive/unity-helpers");
+  assert.equal(source.with.ref, "a809b292b67a1419895f7ee0afaaf571c64fc3ca");
+  assert.equal(source.with["sparse-checkout"], "Runtime/Core/Helper/BrowserStorage.cs");
+  assert.equal(source.with["persist-credentials"], "false");
   assert.ok(macos.indexOf(preflight) < macos.findIndex((step) => step.id === "lock"));
   assert.equal(macos.some((step) => step.uses?.startsWith("actions/setup-node@")), false);
   const lock = macos.find((step) => step.id === "lock");

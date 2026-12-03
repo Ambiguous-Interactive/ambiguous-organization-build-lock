@@ -10,6 +10,10 @@ inputs:
   unity-serial:
     description: Serial used for the canary activation.
     required: true
+  browser-storage-probe:
+    description: Enable the fixed BrowserStorage Editor baseline for this native canary.
+    required: false
+    default: "false"
 outputs:
   return-command-completed:
     description: True only when the supervised return command observed a recorded exit.

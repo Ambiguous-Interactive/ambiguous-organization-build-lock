@@ -1,8 +1,12 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawn, spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
-const { EventEmitter } = require("node:events");
+const { EventEmitter, once } = require("node:events");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { PassThrough } = require("node:stream");
 const test = require("node:test");
 const { executeLinuxCanary, preflightLinuxCanary } = require("../.github/dist/linux-unity-license-canary");
@@ -16,6 +20,12 @@ const OWNER_LABEL = "org.ambiguous.unity-license-canary";
 const EMAIL = "contact@example.invalid";
 const PASSWORD = "synthetic $password; 'quoted'";
 const SERIAL = "SC-MOCK-ONLY-0001-0002-0003";
+const BROWSER_PROBE = {
+  driver: Buffer.from("# Synthetic driver\n"),
+  managed: Buffer.from("// Synthetic managed runner\n"),
+  source: Buffer.from("// Synthetic storage source ¥\n")
+};
+const BROWSER_RECEIPT = '{"packageSource":"synthetic","seed":{"exitCode":0}}';
 const ENV = {
   "INPUT_UNITY-EMAIL": EMAIL,
   "INPUT_UNITY-PASSWORD": PASSWORD,
@@ -33,6 +43,8 @@ function dockerFixture(config = {}) {
   let running = false;
   let name;
   let nonce;
+  let tmpfs;
+  const staged = new Map();
   const spawnImpl = (binary, args, options) => {
     const child = new EventEmitter();
     child.stdin = new PassThrough();
@@ -65,6 +77,8 @@ function dockerFixture(config = {}) {
               name = command[command.indexOf("--name") + 1];
               nonce = name.slice("unity-license-canary-".length);
               assert.match(nonce, /^[0-9a-f]{32}$/);
+              tmpfs = Object.fromEntries(command.flatMap((argument, index) =>
+                argument === "--tmpfs" ? [command[index + 1].split(":")] : []));
               exists = true;
               stdout = config.invalidCreate ? "invalid" : CID;
               break;
@@ -78,11 +92,7 @@ function dockerFixture(config = {}) {
                 readOnly: true,
                 running,
                 mounts: [],
-                tmpfs: {
-                  "/root": "rw,nosuid,nodev,mode=0700,size=128m",
-                  "/tmp": "rw,exec,nosuid,nodev,mode=1777,size=512m",
-                  "/var/tmp": "rw,nosuid,nodev,mode=1777,size=64m"
-                },
+                tmpfs,
                 ...config.container
               });
               break;
@@ -104,18 +114,38 @@ function dockerFixture(config = {}) {
               assert.fail(`unexpected command ${command[1]}`);
           }
         } else if (command[0] === "exec" && command[1] === CID) {
-          assert.equal(command[2], "/bin/sh");
-          assert.match(command.at(-1), /\/usr\/bin\/sha256sum/);
-          stdout = `${config.editorDigest || EDITOR_DIGEST}  ${EDITOR_PATH}`;
+          if (command[2] === "/usr/bin/sha256sum") {
+            stdout = config.probeHashChanged ? "substituted probe hash" : command.slice(4).map((path) =>
+              `${crypto.createHash("sha256").update(staged.get(path)).digest("hex")}  ${path}`
+            ).join("\n");
+          } else {
+            assert.equal(command[2], "/bin/sh");
+            if (command[4].includes("test -x /usr/bin/python3")) {
+              assert.match(command[6], /PR_SET_CHILD_SUBREAPER/);
+              code = config.noPython || config.noSubreaper ? 125 : 0;
+            } else if (command[4].includes("/usr/bin/head")) {
+              code = config.missingReceipt ? 1 : 0;
+              stdout = config.receipt ?? BROWSER_RECEIPT;
+            } else {
+              assert.match(command.at(-1), /\/usr\/bin\/sha256sum/);
+              stdout = `${config.editorDigest || EDITOR_DIGEST}  ${EDITOR_PATH}`;
+            }
+          }
+        } else if (command[0] === "exec" && command[6] === "unity-browser-storage") {
+          assert.equal(command[1], "-i");
+          assert.equal(command[2], CID);
+          assert.match(command[5], /\/usr\/bin\/cat/);
+          staged.set(command.at(-1), call.input);
         } else if (command[0] === "exec") {
           assert.equal(command[1], "-i");
           assert.equal(command[2], CID);
           assert.equal(command[3], "/bin/sh");
-          assert.equal(command.at(-1), nonce);
-          code = config.engineExit ?? config.returnExit ?? 0;
-          stdout = config.returnEvidence ?? "synthetic Editor return";
+          assert.equal(command[7], nonce);
+          code = config.unconfirmedProbeDrain ? 125 : config.engineExit ?? config.returnExit ?? 0;
+          stdout = config.unconfirmedProbeDrain ? "" : config.returnEvidence ?? "synthetic Editor return";
           const activationLine = `${nonce} activation ${config.activationExit ?? 0} ${config.activationReceipt ?? 1}`;
-          const returnLine = `${nonce} return ${config.returnExit ?? 0} ${config.cancelled ?? 0}`;
+          const returnLine = config.unconfirmedProbeDrain ? `${nonce} probe-drain-unconfirmed` :
+            `${nonce} return ${config.returnExit ?? 0} ${config.cancelled ?? 0}`;
           const phases = config.extraMarker ? `${activationLine}\n${returnLine}\n${returnLine}` :
             `${activationLine}\n${returnLine}`;
           stderr = `${config.activationEvidence ?? "synthetic Editor activation"}\n${phases}\n`;
@@ -133,7 +163,7 @@ function dockerFixture(config = {}) {
 }
 
 function paidCalls(fixture) {
-  return fixture.calls.filter(({ command }) => command[0] === "exec" && command[1] === "-i");
+  return fixture.calls.filter(({ command }) => command[0] === "exec" && command[6] === "unity-license-canary");
 }
 
 function execute(fixture) {
@@ -180,6 +210,9 @@ test("one private Linux container owns activation, return, and verified removal"
     ["--log-driver", "none"]);
   const [paid] = paidCalls(fixture);
   assert.equal(paidCalls(fixture).length, 1);
+  assert.equal(create.at(-1), "360");
+  assert.ok(create.includes("/tmp:rw,exec,nosuid,nodev,mode=1777,size=512m"));
+  assert.equal(paid.command.length, 8);
   assert.equal(paid.input, `${EMAIL}\n${PASSWORD}\n${SERIAL}\n`);
   const shell = paid.command[5];
   assert.ok(shell.indexOf('-serial "$serial"') < shell.indexOf("-returnlicense"));
@@ -197,6 +230,7 @@ test("one private Linux container owns activation, return, and verified removal"
   assert.equal(result.commandCompleted, true);
   assert.equal(result.canarySucceeded, true);
   assert.equal(result.containerRemoved, true);
+  assert.equal(result.browserStorageEvidence, undefined);
 });
 
 for (const [name, config] of [
@@ -271,5 +305,170 @@ test("newline-delimited Linux credentials are rejected before Docker state chang
     env: { ...ENV, "INPUT_UNITY-PASSWORD": "synthetic\ninvalid" },
     spawnImpl: fixture.spawnImpl
   }), /valid email, password, and serial/);
+  assert.equal(fixture.calls.length, 0);
+});
+
+function runBrowserProbe(fixture, browserStorageProbe = BROWSER_PROBE) {
+  return executeLinuxCanary({ env: ENV, spawnImpl: fixture.spawnImpl, browserStorageProbe });
+}
+
+test("BrowserStorage probe uses exact staged bytes and a separate receipt in the same licensed container", async () => {
+  const fixture = dockerFixture({
+    receipt: BROWSER_RECEIPT,
+    activationEvidence: "activation only",
+    returnEvidence: "return only"
+  });
+  const result = await runBrowserProbe(fixture);
+  const create = fixture.calls.find(({ command }) => command[1] === "create");
+  assert.ok(create.command.includes("/tmp:rw,exec,nosuid,nodev,mode=1777,size=4g"));
+  const staged = fixture.calls.filter(({ command }) => command[6] === "unity-browser-storage" && command[1] === "-i");
+  assert.deepEqual(staged.map(({ command, input }) => [command[2], command.at(-1), input]), [
+    [CID, "/tmp/browser-storage-probe/run_browser_storage_probe.py", BROWSER_PROBE.driver.toString()],
+    [CID, "/tmp/browser-storage-probe/BrowserStorageProbe.cs", BROWSER_PROBE.managed.toString()],
+    [CID, "/tmp/browser-storage-probe/BrowserStorage.cs", BROWSER_PROBE.source.toString()]
+  ]);
+  const [paid] = paidCalls(fixture);
+  assert.equal(paid.command[8], "probe");
+  assert.match(paid.command[9], /os.waitpid\(-1, os.WNOHANG\)/);
+  assert.equal(paid.input, `${EMAIL}\n${PASSWORD}\n${SERIAL}\n`);
+  const script = paid.command[5];
+  assert.match(script, /"\$activation" -eq 0.*"\$receipt" -eq 1/);
+  assert.match(script, /WUH_NATIVE_EDITOR_LICENSE_ACQUIRED=true.*670s/);
+  assert.ok(script.indexOf("run_browser_storage_probe.py") < script.indexOf("-returnlicense"));
+  const hash = fixture.calls.findIndex(({ command }) => command[2] === "/usr/bin/sha256sum");
+  const read = fixture.calls.findIndex(({ command }) => command[4]?.includes("/usr/bin/head"));
+  const remove = fixture.calls.findIndex(({ command }) => command[1] === "rm");
+  assert.ok(hash >= 0 && hash < fixture.calls.indexOf(paid));
+  assert.ok(fixture.calls.indexOf(paid) < read && read < remove);
+  assert.equal(result.canarySucceeded, true);
+  assert.equal(result.browserStorageEvidence, BROWSER_RECEIPT);
+  assert.equal(result.evidence.toString(), "return only");
+  assert.doesNotMatch(result.activationEvidence.toString(), /packageSource/);
+  assert.match(result.activationEvidence.toString(), /activation only/);
+});
+
+test("Linux BrowserStorage container lifetime covers startup through receipt read with slack", async () => {
+  const fixture = dockerFixture();
+  await runBrowserProbe(fixture);
+  const create = fixture.calls.find(({ command }) => command[1] === "create");
+  const lifetime = Number(create.command.at(-1));
+  const start = fixture.calls.findIndex(({ command }) => command[1] === "start");
+  const receipt = fixture.calls.findIndex(({ command }) => command[4]?.includes("/usr/bin/head"));
+  assert.ok(start >= 0 && receipt > start);
+  const commands = receipt - start + 1;
+  const standardCommands = commands - 2; // Editor hashing and the licensed lifecycle have separate bounds.
+  const commandBudget = standardCommands * 20 + 45 + 260 + 670 + 5 + commands;
+  assert.ok(lifetime >= commandBudget + 90);
+  assert.ok(lifetime >= 1_200 && lifetime < 25 * 60);
+});
+
+for (const [label, config] of [
+  ["Python is unavailable", { noPython: true }],
+  ["the subreaper cannot be established", { noSubreaper: true }],
+  ["a staged hash changed", { probeHashChanged: true }]
+]) {
+  test(`Linux BrowserStorage staging fails before paid work when ${label}`, async () => {
+    const fixture = dockerFixture(config);
+    const result = await runBrowserProbe(fixture);
+    assert.equal(paidCalls(fixture).length, 0);
+    assert.equal(result.stage, "browser-storage-staging");
+    assert.equal(result.browserStorageEvidence, undefined);
+    assert.equal(result.containerRemoved, true);
+    assert.equal(result.commandCompleted, false);
+  });
+}
+
+for (const [label, config] of [
+  ["missing", { missingReceipt: true }],
+  ["malformed JSON", { receipt: "{not json}" }],
+  ["a JSON array", { receipt: "[]" }],
+  ["oversized", { receipt: JSON.stringify({ bytes: "x".repeat(32 * 1024) }) }],
+  ["invalid UTF-8", { receipt: Buffer.from([0xff]) }]
+]) {
+  test(`Linux BrowserStorage ignores a receipt that is ${label} without weakening return proof`, async () => {
+    const fixture = dockerFixture(config);
+    const result = await runBrowserProbe(fixture);
+    assert.equal(result.browserStorageEvidence, undefined);
+    assert.equal(result.containerRemoved, true);
+    assert.equal(result.commandCompleted, true);
+    assert.equal(result.canarySucceeded, true);
+  });
+}
+
+test("Linux BrowserStorage never reads a receipt after unwitnessed activation", async () => {
+  const fixture = dockerFixture({ activationReceipt: 0 });
+  const result = await runBrowserProbe(fixture);
+  assert.equal(fixture.calls.some(({ command }) => command[4]?.includes("/usr/bin/head")), false);
+  assert.equal(result.browserStorageEvidence, undefined);
+  assert.equal(result.canarySucceeded, false);
+  assert.equal(result.commandCompleted, true);
+});
+
+test("Linux BrowserStorage never attests return when descendant custody is unconfirmed", async () => {
+  const fixture = dockerFixture({ unconfirmedProbeDrain: true });
+  const result = await runBrowserProbe(fixture);
+  assert.equal(result.stage, "browser-storage-drain");
+  assert.equal(result.commandCompleted, false);
+  assert.equal(result.canarySucceeded, false);
+  assert.equal(result.containerRemoved, true);
+  assert.equal(result.browserStorageEvidence, undefined);
+  assert.equal(result.evidence.length, 0);
+  assert.equal(fixture.calls.some(({ command }) => command[4]?.includes("/usr/bin/head")), false);
+});
+
+test("Linux BrowserStorage guard reaps the timed-out Editor's detached child without touching a sibling", async (t) => {
+  if (process.platform !== "linux" || !fs.existsSync("/usr/bin/python3")) {
+    t.skip("Requires Linux and system Python");
+    return;
+  }
+  const fixture = dockerFixture();
+  await runBrowserProbe(fixture);
+  const guard = paidCalls(fixture)[0].command[9];
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "browser-storage-subreeaper-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const childPID = path.join(root, "child.pid");
+  const descendant = `
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[1], "w", encoding="ascii") as marker:
+    marker.write(str(os.getpid()))
+time.sleep(8)
+`;
+  const editor = `
+import subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2]], start_new_session=True)
+time.sleep(8)
+`;
+  const driver = `
+import os, subprocess, sys
+try:
+    subprocess.run([sys.executable, "-c", sys.argv[1], sys.argv[2], sys.argv[3]], timeout=1)
+except subprocess.TimeoutExpired:
+    raise SystemExit(1 if os.stat(sys.argv[3]).st_size else 17)
+raise SystemExit(17)
+`;
+  const sibling = spawn("/bin/sleep", ["8"], { stdio: "ignore" });
+  const exited = once(sibling, "exit");
+  try {
+    const status = spawnSync("/usr/bin/python3", [
+      "-c", guard, "5", "2", "-c", driver, editor, descendant, childPID
+    ], { stdio: "ignore", timeout: 7_000 });
+    assert.equal(status.error, undefined);
+    assert.equal(status.status, 0);
+    const pid = Number(fs.readFileSync(childPID, "utf8"));
+    assert.ok(pid > 1);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    assert.equal(process.kill(sibling.pid, 0), true);
+  } finally {
+    sibling.kill("SIGKILL");
+    await exited;
+  }
+});
+
+test("Linux BrowserStorage rejects missing or unbounded inputs before Docker mutations", async () => {
+  const fixture = dockerFixture();
+  await assert.rejects(runBrowserProbe(fixture, { ...BROWSER_PROBE, source: Buffer.alloc(512 * 1024 + 1) }),
+    /three bounded source files/);
+  await assert.rejects(runBrowserProbe(fixture, { ...BROWSER_PROBE, driver: undefined }), /three bounded source files/);
   assert.equal(fixture.calls.length, 0);
 });
