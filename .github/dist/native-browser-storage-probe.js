@@ -17,7 +17,10 @@ const DENIED_FAILURES = new Map([
   ["The Editor could still open the preference file.", "preference-file-readable"]
 ]);
 const PROBE_STAGES = new Set([
-  "compile", "seed", "available", "preference-copy", "denied", "restored", "integrity", "cleanup", "complete"
+  "driver", "compile", "seed", "available", "preference-copy", "denied", "restored", "integrity", "cleanup", "complete"
+]);
+const DRIVER_ERRORS = new Set([
+  "OSError", "ValueError", "RuntimeError", "TypeError", "AttributeError", "KeyError", "AssertionError", "Exception"
 ]);
 const COMPILER_DIAGNOSTICS = new Set([
   "compiler-unavailable",
@@ -126,6 +129,17 @@ function diagnoseBrowserStorageEvidence(evidence) {
   if (!result) {
     return "receipt-unavailable";
   }
+  if (DRIVER_ERRORS.has(result.driverError?.kind)) {
+    const { kind, errno, line } = result.driverError;
+    const details = [result.stage, `driver-error=${kind}`];
+    if (Number.isSafeInteger(line) && 0 < line && line <= 2000) {
+      details.push(`driver-line=${line}`);
+    }
+    if (Number.isSafeInteger(errno) && 0 < errno && errno <= 255) {
+      details.push(`driver-errno=${errno}`);
+    }
+    return details.join(" ");
+  }
   if (result.stage === "compile") {
     const details = ["compile"];
     const compile = result.compile;
@@ -166,7 +180,7 @@ function diagnoseBrowserStorageEvidence(evidence) {
 
 function summarizeBrowserStorageEvidence(evidence) {
   const result = parseBrowserStorageEvidence(evidence);
-  if (result?.stage === "complete") {
+  if (result?.stage === "complete" && !Object.hasOwn(result, "driverError")) {
     const intact = typeof result.preferencesDigest === "string" &&
       /^[a-f0-9]{64}$/.test(result.preferencesDigest);
     const readable = [result.seed, result.available, result.restored].every((phase) =>

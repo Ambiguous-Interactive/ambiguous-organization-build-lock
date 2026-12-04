@@ -146,12 +146,14 @@ async function executeMacosBrowserStorageProbe(probe, options, capture, preferen
   const scratch = fs.mkdtempSync(path.join(probeTemp, "wuh-"));
   let evidence;
   let cleanupFailed = false;
+  let staged = false;
   try {
     const driver = path.join(scratch, "run_browser_storage_probe.py");
     fs.writeFileSync(driver, probe.driver, { mode: 0o600 });
     fs.writeFileSync(path.join(scratch, "BrowserStorage.cs"), probe.source, { mode: 0o600 });
     fs.writeFileSync(path.join(scratch, "LinuxEditorPlayerPrefs.cs"), probe.linuxSource, { mode: 0o600 });
     fs.writeFileSync(path.join(scratch, "BrowserStorageProbe.cs"), probe.managed, { mode: 0o600 });
+    staged = true;
     options.log(`BrowserStorage probe owns the macOS preference domain ${company}.`);
     const result = await capture({
       ...options,
@@ -164,9 +166,23 @@ async function executeMacosBrowserStorageProbe(probe, options, capture, preferen
       },
       timeoutMs: 660_000
     });
-    if (result.commandCompleted && [0, 1].includes(result.exitCode) && result.captureComplete) {
-      evidence = result.evidence.toString("utf8");
+    const captured = result.captureComplete === true && Buffer.isBuffer(result.evidence)
+      ? result.evidence.toString("utf8")
+      : undefined;
+    if (result.commandCompleted === true && [0, 1].includes(result.exitCode)) {
+      evidence = captured;
     }
+    if (!evidence || !summarizeBrowserStorageEvidence(evidence)) {
+      const status = Number.isSafeInteger(result.exitCode) && -127 <= result.exitCode && result.exitCode <= 255
+        ? result.exitCode
+        : "unavailable";
+      options.log(`BrowserStorage probe transport: completed=${result.commandCompleted === true} ` +
+        `capture=${result.captureComplete === true} timed-out=${result.timedOut === true} ` +
+        `terminated=${result.terminatedBySignal === true} overflow=${result.evidenceOverflow === true} exit=${status} ` +
+        `receipt=${diagnoseBrowserStorageEvidence(captured)}`);
+    }
+  } catch {
+    options.log(`BrowserStorage probe failed during ${staged ? "capture" : "staging"}.`);
   } finally {
     try {
       for (const file of files) {
@@ -177,8 +193,15 @@ async function executeMacosBrowserStorageProbe(probe, options, capture, preferen
         }
       }
     } finally {
-      fs.rmSync(scratch, { recursive: true, force: true });
+      try {
+        fs.rmSync(scratch, { recursive: true, force: true });
+      } catch {
+        cleanupFailed = true;
+      }
     }
+  }
+  if (cleanupFailed) {
+    options.log("BrowserStorage probe could not remove all owned fixture files.");
   }
   return cleanupFailed ? undefined : evidence;
 }

@@ -269,6 +269,7 @@ test("macOS removes owned probe preferences after an interrupted controller befo
     linuxSource: Buffer.from("linux source")
   };
   let scratch;
+  const log = [];
   const actual = await executeMacosCanary({
     env,
     probeTemp: env.RUNNER_TEMP,
@@ -277,7 +278,7 @@ test("macOS removes owned probe preferences after an interrupted controller befo
     licenseState: () => states.shift(),
     browserStorageProbe: probe,
     preferenceRoot,
-    log() {},
+    log: (message) => log.push(message),
     capture: async ({ executable, argumentsList, childEnvironment }) => {
       if (argumentsList.includes("-serial")) {
         return proof("");
@@ -289,7 +290,7 @@ test("macOS removes owned probe preferences after an interrupted controller befo
         fs.mkdirSync(path.join(scratch, "retained-project"));
         fs.writeFileSync(path.join(preferenceRoot, `com.${company}.Readable.plist`), "readable");
         fs.writeFileSync(path.join(preferenceRoot, `com.${company}.Denied.plist`), "denied", { mode: 0 });
-        return { ...proof(""), commandCompleted: false };
+        return { ...proof("ignored raw text"), commandCompleted: false, terminatedBySignal: true };
       }
       assert.ok(argumentsList.includes("-returnlicense"));
       assert.equal(fs.existsSync(scratch), false);
@@ -301,6 +302,9 @@ test("macOS removes owned probe preferences after an interrupted controller befo
   assert.equal(actual.canarySucceeded, true);
   assert.equal(actual.evidence.toString("utf8"), RETURN_PROOF);
   assert.equal(states.length, 0);
+  assert.ok(log.includes("BrowserStorage probe transport: completed=false capture=true timed-out=false " +
+    "terminated=true overflow=false exit=0 receipt=receipt-unavailable"));
+  assert.equal(log.some((line) => line.includes("ignored raw text")), false);
 });
 
 test("macOS sweeps the other probe file when one owned name changes type", async (t) => {

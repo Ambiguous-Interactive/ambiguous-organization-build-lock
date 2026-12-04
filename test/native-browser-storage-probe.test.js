@@ -96,6 +96,67 @@ test("the incomplete summary emits only bounded Editor exit codes, log bits and 
   })), "seed editor-exit=1");
 });
 
+test("driver diagnostics expose only allowed exception names and bounded numbers", () => {
+  const evidence = (driverError) => JSON.stringify({ ...receipt("False"), stage: "driver", driverError });
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({ kind: "OSError", line: 245, errno: 13 })),
+    "driver driver-error=OSError driver-line=245 driver-errno=13");
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({ kind: "TypeError", line: -1, errno: "13" })),
+    "driver driver-error=TypeError");
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({ kind: "::error::private", line: 6, errno: 13 })),
+    "driver");
+  assert.equal(summarizeBrowserStorageEvidence(JSON.stringify({
+    ...receipt("False"), driverError: { kind: "TypeError" }
+  })), null);
+});
+
+test("the Python launcher emits one bounded exception receipt", {
+  skip: !["linux", "darwin"].includes(process.platform)
+}, (t) => {
+  const { workspace, driver } = syntheticDriver(t);
+  const code = `
+import importlib.util
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("fixture", sys.argv[1])
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+editor = Path(sys.argv[2]) / "fake-editor"
+editor.touch()
+def fail(*args):
+    raise PermissionError(13, "private file path")
+if sys.argv[3] == "driver":
+    fixture.run = fail
+else:
+    class FailedCleanup:
+        def __init__(self, **kwargs):
+            pass
+        def __enter__(self):
+            return str(editor.parent)
+        def __exit__(self, *args):
+            raise PermissionError(13, "private cleanup path")
+    fixture.tempfile.TemporaryDirectory = FailedCleanup
+    fixture.run = lambda *args: (True, {**fixture.source_receipt(), "stage": "complete"})
+sys.argv = [sys.argv[1], "--editor", str(editor)]
+assert fixture.main() == 1
+`;
+  for (const stage of ["driver", "cleanup"]) {
+    const result = spawnSync("/usr/bin/python3", ["-B", "-c", code, driver, workspace, stage], {
+      env: { ...process.env, WUH_NATIVE_EDITOR_LICENSE_ACQUIRED: "true" },
+      encoding: "utf8", timeout: 5_000
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    assert.doesNotMatch(result.stdout, /private/);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.stage, stage);
+    assert.equal(report.driverError.kind, "OSError");
+    assert.equal(report.driverError.errno, 13);
+    assert.ok(Number.isInteger(report.driverError.line) && 0 < report.driverError.line);
+  }
+});
+
 test("a compiler receipt only reports finite diagnostics and bounded CS codes", () => {
   const evidence = (compile) => JSON.stringify({
     packageSource: SOURCE, linuxSource: LINUX_SOURCE, stage: "compile", compile
@@ -253,7 +314,9 @@ fixture.MACOS_COMPILER_COMPONENTS = tuple(
 )
 root = Path(sys.argv[2])
 root.mkdir()
-raise SystemExit(0 if fixture.run(Path(sys.argv[3]), root, "WuhBrowserStorage1134" + "2" * 32) else 1)
+complete, report = fixture.run(Path(sys.argv[3]), root, "WuhBrowserStorage1134" + "2" * 32)
+print(json.dumps(report))
+raise SystemExit(0 if complete else 1)
 `;
   return spawnSync("/usr/bin/python3", [
     "-B", "-c", code, driver, path.join(workspace, "owned"), editor, JSON.stringify(componentDigests)
@@ -389,7 +452,7 @@ ${source}
 }
 
 test("the Editor console retains bounded head and tail without saving the raw stream", {
-  skip: process.platform !== "linux"
+  skip: !["linux", "darwin"].includes(process.platform)
 }, (t) => {
   const { driver } = syntheticDriver(t);
   const code = `
@@ -437,6 +500,7 @@ test("a denied-phase launch failure or timeout retains diagnostics and does not 
   const { workspace, driver } = syntheticDriver(t);
   const mockedRun = `
 import importlib.util
+import json
 from pathlib import Path
 import sys
 
@@ -459,8 +523,10 @@ def synthetic_editor(command, env):
     logfile.write_text(fixture.AVAILABLE, encoding="utf-8")
     return 0, None, ("", "")
 fixture.run_editor = synthetic_editor
-assert not fixture.run(Path("/fake"), Path(sys.argv[2]), "WuhBrowserStorage1134" + "1" * 32)
+complete, report = fixture.run(Path("/fake"), Path(sys.argv[2]), "WuhBrowserStorage1134" + "1" * 32)
+assert not complete
 assert methods == ["Seed", "VerifyAvailable", "VerifyDenied"]
+print(json.dumps(report))
 `;
   for (const [outcome, expected] of [
     ["timeout", "editor-timed-out"],
