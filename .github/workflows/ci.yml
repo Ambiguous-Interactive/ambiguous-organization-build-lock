@@ -106,6 +106,9 @@ jobs:
       - name: Run Darwin return action tests
         run: node --test test/unity-darwin-requirement.test.js test/unity-license-return.test.js
 
+      - name: Run Darwin probe diagnostic tests
+        run: node --test test/native-browser-storage-probe.test.js test/native-unity-license-canary.test.js
+
   windows-evidence-deletion:
     name: Validate Windows evidence deletion
     runs-on: windows-latest

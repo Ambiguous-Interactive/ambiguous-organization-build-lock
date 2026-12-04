@@ -12,6 +12,7 @@ import selectors
 import stat
 import subprocess
 import tempfile
+import traceback
 import time
 import uuid
 from pathlib import Path
@@ -366,21 +367,37 @@ def remove_preference_files(source: Path, copied: Path) -> bool:
     return removed
 
 
-def run(editor: Path, workspace: Path, company: str) -> bool:
-    readable_product, denied_product = "Readable", "Denied"
-    readable, denied = workspace / readable_product, workspace / denied_product
-    report = {
+def source_receipt() -> dict:
+    return {
         "packageSource": hashlib.sha256((HERE / "BrowserStorage.cs").read_bytes()).hexdigest(),
         "linuxSource": hashlib.sha256((HERE / "LinuxEditorPlayerPrefs.cs").read_bytes()).hexdigest(),
     }
+
+
+def driver_failure(error: Exception) -> dict:
+    known_errors = (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError, AssertionError)
+    kind = next((cls.__name__ for cls in known_errors if isinstance(error, cls)), "Exception")
+    result = {"kind": kind}
+    frame = next((frame for frame in reversed(traceback.extract_tb(error.__traceback__))
+                  if frame.filename == __file__), None)
+    if frame is not None:
+        result["line"] = frame.lineno
+    if isinstance(error, OSError) and isinstance(error.errno, int):
+        result["errno"] = error.errno
+    return result
+
+
+def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
+    readable_product, denied_product = "Readable", "Denied"
+    readable, denied = workspace / readable_product, workspace / denied_product
+    report = source_receipt()
     assembly = None
     if platform.system() == "Darwin":
         report["stage"] = "compile"
         report["compile"] = {}
         assembly = compile_macos_probe(editor, workspace, report["compile"])
         if assembly is None:
-            print(json.dumps(report, ensure_ascii=False))
-            return False
+            return False, report
     create_project(readable, company, readable_product, assembly)
     create_project(denied, company, denied_product, assembly)
     source = preference_file(company, readable_product)
@@ -433,13 +450,15 @@ def run(editor: Path, workspace: Path, company: str) -> bool:
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         # The receipt identifies the failed control without exposing Editor logs or paths.
         pass
+    except Exception as error:
+        report["driverError"] = driver_failure(error)
     finally:
         if not remove_preference_files(source, copied):
             report["stage"] = "cleanup"
-        print(json.dumps(report, ensure_ascii=False))
-    return report["stage"] == "complete" and (
+    complete = report["stage"] == "complete" and "driverError" not in report and (
         report["denied"]["exitCode"] in (0, 1) and bool(report["denied"]["witness"])
     )
+    return complete, report
 
 
 def main() -> int:
@@ -461,8 +480,18 @@ def main() -> int:
         raise RuntimeError("The explicit approved Editor path must name a regular executable.")
     if os.environ.get("WUH_NATIVE_EDITOR_LICENSE_ACQUIRED") != "true":
         raise RuntimeError("Stage only until a reviewed native workflow acquires a Unity seat.")
-    with tempfile.TemporaryDirectory(prefix="unity-browser-storage-1134-") as directory:
-        return 0 if run(args.editor, Path(directory), company) else 1
+    report = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="unity-browser-storage-1134-") as directory:
+            complete, report = run(args.editor, Path(directory), company)
+    except Exception as error:
+        stage = "cleanup" if report is not None else "driver"
+        if report is None:
+            report = source_receipt()
+        report.update(stage=stage, driverError=driver_failure(error))
+        complete = False
+    print(json.dumps(report, ensure_ascii=False))
+    return 0 if complete else 1
 
 
 if __name__ == "__main__":
