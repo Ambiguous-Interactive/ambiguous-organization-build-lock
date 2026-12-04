@@ -24,6 +24,7 @@ const DARWIN_EDITOR =
 
 const DARWIN_SERIAL_LICENSE = "/Library/Application Support/Unity/Unity_lic.ulf";
 const PYTHON = "/usr/bin/python3";
+const DARWIN_PROBE_TEMP = "/private/tmp";
 
 function missingPath(error) {
   return error.code === "ENOENT";
@@ -124,7 +125,7 @@ function removeOwnedPreferenceFile(file) {
   }
 }
 
-async function executeMacosBrowserStorageProbe(probe, options, capture, preferenceRoot) {
+async function executeMacosBrowserStorageProbe(probe, options, capture, preferenceRoot, probeTemp) {
   const company = "WuhBrowserStorage1134" + crypto.randomBytes(16).toString("hex");
   const files = ["Readable", "Denied"].map((product) =>
     path.join(preferenceRoot, `com.${company}.${product}.plist`)
@@ -139,7 +140,10 @@ async function executeMacosBrowserStorageProbe(probe, options, capture, preferen
       }
     }
   }
-  const scratch = fs.mkdtempSync(path.join(options.runnerTemp, "browser-storage-probe-"));
+  if (!fs.lstatSync(probeTemp).isDirectory()) {
+    throw new Error("The macOS BrowserStorage probe requires a physical temporary directory.");
+  }
+  const scratch = fs.mkdtempSync(path.join(probeTemp, "wuh-"));
   let evidence;
   let cleanupFailed = false;
   try {
@@ -187,6 +191,7 @@ async function executeMacosCanary({
   licenseState = macosLicenseState,
   browserStorageProbe,
   preferenceRoot = path.join(os.homedir(), "Library", "Preferences"),
+  probeTemp = DARWIN_PROBE_TEMP,
   log = console.log
 } = {}) {
   const [email, password, serial] = canaryCredentials(env);
@@ -229,7 +234,7 @@ async function executeMacosCanary({
         await verifyBundle(DARWIN_EDITOR, options);
         if (!cancelled) {
           browserStorageEvidence = await executeMacosBrowserStorageProbe(
-            browserStorageProbe, { ...options, log }, capture, preferenceRoot
+            browserStorageProbe, { ...options, log }, capture, preferenceRoot, probeTemp
           );
         }
       } catch {

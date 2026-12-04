@@ -8,11 +8,14 @@ import json
 import os
 import platform
 import re
+import selectors
 import stat
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
+from typing import BinaryIO
 
 HERE = Path(__file__).resolve().parent
 EDITOR_VERSION = "6000.5.2f1"
@@ -72,6 +75,15 @@ STARTUP_DIAGNOSTICS = (
     ),
     ("editor-batch-aborted", re.compile(r"Aborting batchmode due to failure|Fatal Error!", re.IGNORECASE)),
 )
+STARTUP_MARKERS = (
+    ("bee-script-node", re.compile(r"## Script Compilation Error for")),
+    ("bee-backend-error", re.compile(r"Internal build system error|bee_backend[^\r\n]{0,160}failed", re.IGNORECASE)),
+    ("socket-path-length", re.compile(r"AF_UNIX path too long|socket path is too long|sun_path", re.IGNORECASE)),
+    ("managed-host-error", re.compile(r"failed to load (?:the )?hostfxr|You must install or update \.NET", re.IGNORECASE)),
+    ("assembly-reference-error", re.compile(r"Unable to resolve reference|will not be loaded due to errors", re.IGNORECASE)),
+    ("api-updater-error", re.compile(r"Script updater[^\r\n]{0,160}failed", re.IGNORECASE)),
+    ("file-access-error", re.compile(r"Permission denied|Operation not permitted", re.IGNORECASE)),
+)
 FAILURES = (
     "Denied seeded key was reported as available.",
     "Denied missing key was reported as available.",
@@ -80,18 +92,23 @@ FAILURES = (
 )
 
 
+def read_log_window(stream: BinaryIO) -> tuple[str, str]:
+    size = stream.seek(0, os.SEEK_END)
+    start = ""
+    if size > LOG_TAIL_LIMIT:
+        stream.seek(0)
+        start = stream.read(LOG_START_LIMIT).decode("utf-8", errors="replace")
+    stream.seek(max(0, size - LOG_TAIL_LIMIT))
+    tail = stream.read(LOG_TAIL_LIMIT).decode("utf-8", errors="replace")
+    return start, tail
+
+
 def read_phase_log(logfile: Path) -> tuple[bool, str, str, str | None]:
     try:
         with os.fdopen(os.open(logfile, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 return False, "", "", "editor-log-unreadable"
-            size = stream.seek(0, os.SEEK_END)
-            start = ""
-            if size > LOG_TAIL_LIMIT:
-                stream.seek(0)
-                start = stream.read(LOG_START_LIMIT).decode("utf-8", errors="replace")
-            stream.seek(max(0, size - LOG_TAIL_LIMIT))
-            tail = stream.read(LOG_TAIL_LIMIT).decode("utf-8", errors="replace")
+            start, tail = read_log_window(stream)
             return True, start, tail, None
     except FileNotFoundError:
         return False, "", "", None
@@ -233,6 +250,47 @@ def preference_file(company: str, product: str) -> Path:
     return config / "unity3d" / company / product / "prefs"
 
 
+def run_editor(
+    command: list[str], environment: dict[str, str], timeout: float = 150,
+) -> tuple[int | None, str | None, tuple[str, str]]:
+    start = bytearray()
+    tail = bytearray()
+    exit_code = None
+    diagnostic = None
+    try:
+        with subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+            assert child.stdout is not None
+            deadline = time.monotonic() + timeout
+            try:
+                with selectors.DefaultSelector() as console:
+                    console.register(child.stdout, selectors.EVENT_READ)
+                    while (remaining := deadline - time.monotonic()) > 0:
+                        if child.poll() is not None:
+                            # A descendant may keep the console open after the Editor exits.
+                            deadline = min(deadline, time.monotonic() + 0.5)
+                        if not console.select(min(remaining, 0.5)):
+                            if child.poll() is not None:
+                                break
+                            continue
+                        chunk = os.read(child.stdout.fileno(), LOG_START_LIMIT)
+                        if not chunk:
+                            break
+                        start.extend(chunk[:LOG_START_LIMIT - len(start)])
+                        tail.extend(chunk)
+                        del tail[:-LOG_TAIL_LIMIT]
+                exit_code = child.wait(timeout=max(0, deadline - time.monotonic()))
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    except subprocess.TimeoutExpired:
+        diagnostic = "editor-timed-out"
+    except OSError:
+        diagnostic = "editor-launch-failed"
+    return exit_code, diagnostic, (
+        start.decode("utf-8", errors="replace"), tail.decode("utf-8", errors="replace")
+    )
+
+
 def phase(editor: Path, project: Path, company: str, product: str, method: str, prefs: Path) -> dict:
     permitted = (
         "HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER",
@@ -249,31 +307,29 @@ def phase(editor: Path, project: Path, company: str, product: str, method: str, 
         str(editor), "-batchmode", "-nographics", "-quit", "-projectPath", str(project),
         "-executeMethod", f"{METHOD}.{method}", "-logFile", str(logfile),
     ]
-    exit_code = None
-    diagnostic = None
-    try:
-        completed = subprocess.run(
-            command, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=150, check=False,
-        )
-        exit_code = completed.returncode
-    except subprocess.TimeoutExpired:
-        diagnostic = "editor-timed-out"
-    except OSError:
-        diagnostic = "editor-launch-failed"
+    exit_code, diagnostic, logs = run_editor(command, environment)
     log_present, start, tail, log_error = read_phase_log(logfile)
+    logs += (start, tail)
     if diagnostic is None:
         diagnostic = log_error or next(
-            (code for code, pattern in STARTUP_DIAGNOSTICS if pattern.search(start) or pattern.search(tail)),
+            (code for code, pattern in STARTUP_DIAGNOSTICS if any(pattern.search(log) for log in logs)),
             None,
         )
-    return {
+    result = {
         "exitCode": exit_code,
         "logPresent": log_present,
         "diagnostic": diagnostic,
         "witness": phase_witness(tail),
         "failures": [marker for marker in FAILURES if marker in tail],
     }
+    if exit_code != 0:
+        codes = sorted({code for log in logs for code in COMPILER_CODES.findall(log.encode("utf-8"))})[:8]
+        markers = [code for code, pattern in STARTUP_MARKERS if any(pattern.search(log) for log in logs)]
+        if codes:
+            result["compilerCodes"] = [code.decode("ascii") for code in codes]
+        if markers:
+            result["startupMarkers"] = markers
+    return result
 
 
 def record_phase(

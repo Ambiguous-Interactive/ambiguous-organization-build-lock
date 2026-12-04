@@ -594,9 +594,10 @@ for readable and denied controls and verifies the original bytes after it restor
 access. The Linux canary sets a non-default configuration directory in the
 owned container and requires the corrected result to distinguish denial.
 The macOS canary compiles an Editor-only plug-in with the signed Editor's
-bundled SDK before opening its disposable projects. It reports the observed
-result. Incomplete runs record a bounded exit code and a known diagnostic
-when available. Probe output stays separate from licensing evidence.
+bundled SDK. It opens the disposable projects under a short private temporary
+path. When startup fails, the probe reports the exit code, compiler codes, and
+known startup markers from the Editor log and console. It removes the temporary
+files and keeps probe output separate from licensing evidence.
 
 Keep the run ID, job, runner, exact workflow commit, return digest, and
 release outcome. Confirm the exact holder disappeared, the cooldown is
