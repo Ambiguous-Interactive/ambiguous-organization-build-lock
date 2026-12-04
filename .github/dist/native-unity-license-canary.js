@@ -14,6 +14,7 @@ const {
 const {
   captureEditorCommand,
   editorEnvironment,
+  verifyDarwinUnityBundle,
   verifyInstalledEditor,
   workflowCommandData
 } = require("./return-unity-license");
@@ -83,6 +84,7 @@ async function preflightNativeCanary({
   env = process.env,
   platform = process.platform,
   verify = verifyInstalledEditor,
+  verifyBundle = verifyDarwinUnityBundle,
   licenseState = macosLicenseState,
   log = console.log
 } = {}) {
@@ -96,9 +98,11 @@ async function preflightNativeCanary({
   if (platform !== "darwin") {
     throw new Error("The native license canary requires macOS or Linux.");
   }
-  await verify(DARWIN_EDITOR, macosEditorOptions(env));
+  const options = macosEditorOptions(env);
+  await verify(DARWIN_EDITOR, options);
   requireCleanMacosState(licenseState);
   if (browserStorageProbe) {
+    await verifyBundle(DARWIN_EDITOR, options);
     const python = spawnSync(PYTHON, ["--version"], { stdio: "ignore", timeout: 10_000 });
     if (python.error || python.status !== 0) {
       throw new Error("The reviewed BrowserStorage probe requires the system Python.");
@@ -178,6 +182,7 @@ async function executeMacosBrowserStorageProbe(probe, options, capture, preferen
 async function executeMacosCanary({
   env = process.env,
   verify = verifyInstalledEditor,
+  verifyBundle = verifyDarwinUnityBundle,
   capture = captureEditorCommand,
   licenseState = macosLicenseState,
   browserStorageProbe,
@@ -221,9 +226,12 @@ async function executeMacosCanary({
       activation?.commandCompleted === true && activation.exitCode === 0
     ) {
       try {
-        browserStorageEvidence = await executeMacosBrowserStorageProbe(
-          browserStorageProbe, { ...options, log }, capture, preferenceRoot
-        );
+        await verifyBundle(DARWIN_EDITOR, options);
+        if (!cancelled) {
+          browserStorageEvidence = await executeMacosBrowserStorageProbe(
+            browserStorageProbe, { ...options, log }, capture, preferenceRoot
+          );
+        }
       } catch {
         // The probe is separate from licensed cleanup and cannot suppress return.
       }

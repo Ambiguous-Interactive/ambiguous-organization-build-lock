@@ -140,7 +140,7 @@ editor='${EDITOR}'
   -projectPath "$project" -serial "$serial" -username "$email" -password "$password" -logFile - </dev/null >&2
 activation=$?
 receipt=0
-for directory in /root/.local/share/unity3d/Unity /root/.config/unity3d/Unity; do
+for directory in /root/.local/share/unity3d/Unity /root/.config/unity3d/Unity "$XDG_CONFIG_HOME/unity3d/Unity"; do
   for file in Unity_lic.ulf UnityEntitlementLicense.xml; do
     receipt_path="$directory/$file"
     if [ -f "$receipt_path" ] && [ -s "$receipt_path" ] &&
@@ -279,7 +279,7 @@ function credentialInput(env) {
   return { values, input: Buffer.from(`${values.join("\n")}\n`) };
 }
 
-function containerArgs(name, nonce, tmpfs, lifeSeconds) {
+function containerArgs(name, nonce, tmpfs, lifeSeconds, configHome) {
   const tmpfsArgs = Object.entries(tmpfs).flatMap(([target, value]) => ["--tmpfs", `${target}:${value}`]);
   return [
     "container", "create", "--pull=never", "--platform", "linux/amd64",
@@ -288,7 +288,7 @@ function containerArgs(name, nonce, tmpfs, lifeSeconds) {
     "--user", "0:0", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
     "--log-driver", "none", "--workdir", "/tmp",
     "--env", "HOME=/root",
-    "--env", "XDG_CONFIG_HOME=/root/.config",
+    "--env", `XDG_CONFIG_HOME=${configHome}`,
     "--env", "XDG_CACHE_HOME=/root/.cache",
     "--env", "XDG_DATA_HOME=/root/.local/share",
     "--env", "TMPDIR=/tmp", ...tmpfsArgs,
@@ -438,6 +438,7 @@ async function executeLinuxCanary(options = {}) {
   const tmpfs = probe ? PROBE_TMPFS : TMPFS;
   const lifecycleTimeout = probe ? PROBE_LIFECYCLE_TIMEOUT_MS : LIFECYCLE_TIMEOUT_MS;
   const containerLifetime = probe ? browserStorageContainerLifetimeSeconds(probe.length) : 360;
+  const configHome = probe ? "/root/.browser-storage-config" : "/root/.config";
   const { values, input } = credentialInput(options.env || process.env);
   const run = (args, limits) => docker(args, { spawnImpl: options.spawnImpl, ...limits });
   const nonce = (options.randomBytes || crypto.randomBytes)(16).toString("hex");
@@ -461,7 +462,7 @@ async function executeLinuxCanary(options = {}) {
     if (!cancelled) {
       stage = "container-create";
       mayHaveContainer = true;
-      const created = controlText(await run(containerArgs(name, nonce, tmpfs, String(containerLifetime))));
+      const created = controlText(await run(containerArgs(name, nonce, tmpfs, String(containerLifetime), configHome)));
       if (!CONTAINER_ID.test(created)) {
         throw new Error("Docker did not report a valid canary container ID.");
       }

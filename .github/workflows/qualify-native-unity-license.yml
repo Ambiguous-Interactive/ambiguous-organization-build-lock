@@ -51,7 +51,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.sha == inputs.expected-head-sha && inputs.platform == 'macos'
     name: Qualify the signed macOS Unity Editor
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: ${{ inputs.browser-storage-probe && 35 || 25 }}
+    timeout-minutes: ${{ inputs.browser-storage-probe && 40 || 25 }}
     steps:
       - name: Check out the reviewed canary
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,7 +63,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Ambiguous-Interactive/unity-helpers
-          ref: 3e159679cb326ae4a419adf2bf979369ec274bac
+          ref: beb44e7864216c59d57ce6e64f8ca4b65eff8366
           path: native-probe-source
           sparse-checkout: "Runtime/Core/Helper/BrowserStorage.cs\nRuntime/Core/Helper/LinuxEditorPlayerPrefs.cs"
           sparse-checkout-cone-mode: false
@@ -93,7 +93,7 @@ jobs:
           github-token: ${{ github.token }}
           runner-id: ${{ runner.name }}
           timeout-minutes: "10"
-          lease-minutes: ${{ inputs.browser-storage-probe && '40' || '30' }}
+          lease-minutes: ${{ inputs.browser-storage-probe && (inputs.platform == 'macos' && '45' || '40') || '30' }}
           require-resource-lifecycle: "true"
           minimum-release-cooldown-seconds: "1"
         env:
@@ -160,7 +160,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Ambiguous-Interactive/unity-helpers
-          ref: 3e159679cb326ae4a419adf2bf979369ec274bac
+          ref: beb44e7864216c59d57ce6e64f8ca4b65eff8366
           path: native-probe-source
           sparse-checkout: "Runtime/Core/Helper/BrowserStorage.cs\nRuntime/Core/Helper/LinuxEditorPlayerPrefs.cs"
           sparse-checkout-cone-mode: false
@@ -190,7 +190,7 @@ jobs:
           github-token: ${{ github.token }}
           runner-id: ${{ runner.name }}
           timeout-minutes: "10"
-          lease-minutes: ${{ inputs.browser-storage-probe && '40' || '30' }}
+          lease-minutes: ${{ inputs.browser-storage-probe && (inputs.platform == 'macos' && '45' || '40') || '30' }}
           require-resource-lifecycle: "true"
           minimum-release-cooldown-seconds: "1"
         env:

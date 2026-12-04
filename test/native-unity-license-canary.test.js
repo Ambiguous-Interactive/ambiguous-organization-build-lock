@@ -170,9 +170,16 @@ test("macOS runs the owned BrowserStorage probe between activation and return", 
     linuxSource: Buffer.from("linux source")
   };
   const calls = [];
+  let bundleChecked = false;
   const actual = await executeMacosCanary({
     env,
     verify: async () => {},
+    verifyBundle: async (editor, options) => {
+      assert.match(editor, /Unity\.app\/Contents\/MacOS\/Unity$/);
+      assert.equal(options.platform, "darwin");
+      assert.equal(calls.length, 1);
+      bundleChecked = true;
+    },
     licenseState: () => states.shift(),
     browserStorageProbe: probe,
     preferenceRoot: env.RUNNER_TEMP,
@@ -184,6 +191,7 @@ test("macOS runs the owned BrowserStorage probe between activation and return", 
         return proof("");
       }
       if (calls.length === 2) {
+        assert.equal(bundleChecked, true);
         assert.equal(options.executable, "/usr/bin/python3");
         assert.equal(options.childEnvironment.WUH_NATIVE_EDITOR_LICENSE_ACQUIRED, "true");
         assert.equal(options.childEnvironment["INPUT_UNITY-PASSWORD"], undefined);
@@ -201,6 +209,41 @@ test("macOS runs the owned BrowserStorage probe between activation and return", 
   assert.equal(actual.evidence.toString("utf8"), RETURN_PROOF);
   assert.equal(actual.canarySucceeded, true);
   assert.deepEqual(fs.readdirSync(env.RUNNER_TEMP), []);
+});
+
+test("macOS refuses the optional compiler without a verified seal and still returns the license", async (t) => {
+  const env = fixture(t);
+  const states = [
+    { present: false, issuedSerial: false },
+    { present: true, issuedSerial: true },
+    { present: false, issuedSerial: false }
+  ];
+  const calls = [];
+  const actual = await executeMacosCanary({
+    env,
+    verify: async () => {},
+    verifyBundle: async () => {
+      calls.push("bundle");
+      throw new Error("synthetic invalid app seal");
+    },
+    licenseState: () => states.shift(),
+    browserStorageProbe: {
+      driver: Buffer.alloc(1), managed: Buffer.alloc(1), source: Buffer.alloc(1), linuxSource: Buffer.alloc(1)
+    },
+    capture: async ({ argumentsList }) => {
+      if (argumentsList.includes("-serial")) {
+        calls.push("activation");
+        return proof("");
+      }
+      assert.ok(argumentsList.includes("-returnlicense"));
+      calls.push("return");
+      return proof(RETURN_PROOF);
+    }
+  });
+  assert.deepEqual(calls, ["activation", "bundle", "return"]);
+  assert.equal(actual.canarySucceeded, true);
+  assert.equal(actual.browserStorageEvidence, undefined);
+  assert.equal(actual.evidence.toString("utf8"), RETURN_PROOF);
 });
 
 test("macOS removes owned probe preferences after an interrupted controller before returning", async (t) => {
@@ -224,6 +267,7 @@ test("macOS removes owned probe preferences after an interrupted controller befo
   const actual = await executeMacosCanary({
     env,
     verify: async () => {},
+    verifyBundle: async () => {},
     licenseState: () => states.shift(),
     browserStorageProbe: probe,
     preferenceRoot,
@@ -266,6 +310,7 @@ test("macOS sweeps the other probe file when one owned name changes type", async
   const result = await executeMacosCanary({
     env,
     verify: async () => {},
+    verifyBundle: async () => {},
     licenseState: () => states.shift(),
     browserStorageProbe: {
       driver: Buffer.alloc(1), managed: Buffer.alloc(1), source: Buffer.alloc(1), linuxSource: Buffer.alloc(1)

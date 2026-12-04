@@ -7,7 +7,7 @@ const { TextDecoder } = require("node:util");
 
 const MAX_FIXTURE_BYTES = 32 * 1024;
 const SOURCE_DIGEST = "2904c752cd8c60bf28eeb0a0b8bf322efd777c6047a0ff00e8924feff6c9b72a";
-const LINUX_SOURCE_DIGEST = "2887a7637067391e21cbf7fb41d95b41dd36020b45ebbb583584475cbdca5dde";
+const LINUX_SOURCE_DIGEST = "7e721f1e7fc3a7cd28874705a8a601af9b3146daefdc7033d839050505b2a844";
 const FIXTURE = path.join(__dirname, "..", "fixtures", "native-browser-storage");
 const AVAILABLE = "BrowserStorage native available and raw-value checks passed.";
 const SEEDED_FAILURE = "Denied seeded key was reported as available.";
@@ -17,7 +17,15 @@ const DENIED_FAILURES = new Map([
   ["The Editor could still open the preference file.", "preference-file-readable"]
 ]);
 const PROBE_STAGES = new Set([
-  "seed", "available", "preference-copy", "denied", "restored", "integrity", "cleanup", "complete"
+  "compile", "seed", "available", "preference-copy", "denied", "restored", "integrity", "cleanup", "complete"
+]);
+const COMPILER_DIAGNOSTICS = new Set([
+  "compiler-unavailable",
+  "compiler-component-untrusted",
+  "compiler-timed-out",
+  "compiler-launch-failed",
+  "compiler-failed",
+  "compiler-output-invalid"
 ]);
 const EDITOR_PHASES = new Set(["seed", "available", "denied", "restored"]);
 const EDITOR_DIAGNOSTICS = new Set([
@@ -106,6 +114,23 @@ function diagnoseBrowserStorageEvidence(evidence) {
   const result = parseBrowserStorageEvidence(evidence);
   if (!result) {
     return "receipt-unavailable";
+  }
+  if (result.stage === "compile") {
+    const details = ["compile"];
+    const compile = result.compile;
+    if (COMPILER_DIAGNOSTICS.has(compile?.diagnostic)) {
+      details.push(`diagnostic=${compile.diagnostic}`);
+    }
+    if (Number.isInteger(compile?.exitCode) && compile.exitCode >= -127 && compile.exitCode <= 255) {
+      details.push(`compiler-exit=${compile.exitCode}`);
+    } else if (compile?.exitCode === null) {
+      details.push("compiler-exit=unavailable");
+    }
+    if (Array.isArray(compile?.codes) && compile.codes.length > 0 && compile.codes.length <= 8 &&
+      compile.codes.every((code) => typeof code === "string" && /^CS[0-9]{4}$/.test(code))) {
+      details.push(`compiler-codes=${compile.codes.join(",")}`);
+    }
+    return details.join(" ");
   }
   const failure = result.denied?.failures?.[0];
   const details = [DENIED_FAILURES.get(failure) || result.stage];
