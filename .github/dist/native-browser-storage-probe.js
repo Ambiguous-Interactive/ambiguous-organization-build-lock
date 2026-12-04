@@ -16,6 +16,14 @@ const DENIED_FAILURES = new Map([
   ["The native PlayerPrefs backend can still answer from a readable cache.", "native-cache-readable"],
   ["The Editor could still open the preference file.", "preference-file-readable"]
 ]);
+const READABLE_FAILURES = new Map([
+  ["Seed domain already contains the raw key.", "seed-already-present"],
+  ["The raw seed changed.", "raw-seed-changed"],
+  ["The missing-key control is invalid.", "missing-key-invalid"],
+  ["BrowserStorage missed a present raw key.", "raw-key-missed"],
+  ["BrowserStorage could not distinguish a readable missing key.", "readable-miss-not-distinguished"],
+  ["BrowserStorage changed the raw value.", "raw-value-changed"]
+]);
 const PROBE_STAGES = new Set([
   "driver", "compile", "seed", "available", "preference-copy", "denied", "restored", "integrity", "cleanup", "complete"
 ]);
@@ -126,6 +134,18 @@ function appendCompilerCodes(details, codes) {
   }
 }
 
+function appendRecoveryWitness(details, result) {
+  const recoveryAttempted = ["restored", "integrity", "cleanup", "complete"].includes(result.stage);
+  const afterCopy = result.stage === "denied" || recoveryAttempted;
+  const distinguishesDenial = afterCopy ? summarizeDeniedPhase(result.denied) : null;
+  if (distinguishesDenial !== null) {
+    details.push(`denied=${distinguishesDenial ? "distinguished" : "reported-available"}`);
+  }
+  if (recoveryAttempted && typeof result.restoredBackingBytes === "boolean") {
+    details.push(`restored-backing-bytes=${result.restoredBackingBytes}`);
+  }
+}
+
 function diagnoseBrowserStorageEvidence(evidence) {
   const result = parseBrowserStorageEvidence(evidence);
   if (!result) {
@@ -140,6 +160,7 @@ function diagnoseBrowserStorageEvidence(evidence) {
     if (Number.isSafeInteger(errno) && 0 < errno && errno <= 255) {
       details.push(`driver-errno=${errno}`);
     }
+    appendRecoveryWitness(details, result);
     return details.join(" ");
   }
   if (result.stage === "compile") {
@@ -169,6 +190,11 @@ function diagnoseBrowserStorageEvidence(evidence) {
   if (EDITOR_DIAGNOSTICS.has(phase?.diagnostic)) {
     details.push(`diagnostic=${phase.diagnostic}`);
   }
+  const readableFailure = READABLE_FAILURES.get(phase?.failures?.[0]);
+  if (readableFailure) {
+    details.push(`readable-failure=${readableFailure}`);
+  }
+  appendRecoveryWitness(details, result);
   if (Number.isInteger(phase?.exitCode) && phase.exitCode >= -127 && phase.exitCode <= 255) {
     details.push(`editor-exit=${phase.exitCode}`);
   } else if (phase?.exitCode === null) {
@@ -186,6 +212,23 @@ function diagnoseBrowserStorageEvidence(evidence) {
   return details.join(" ");
 }
 
+function summarizeDeniedPhase(denied) {
+  const witness = Array.isArray(denied?.witness) && denied.witness.length === 1 &&
+    typeof denied.witness[0] === "string" && DENIED.exec(denied.witness[0]);
+  if (!witness || !Array.isArray(denied.failures) || witness[2] !== "False" || witness[4] !== "False") {
+    return null;
+  }
+  const distinguishesDenial = witness[1] === "False" && witness[3] === "False";
+  const expectedFailure = witness[1] === "True" ? SEEDED_FAILURE : MISSING_FAILURE;
+  if (distinguishesDenial
+    ? denied.exitCode !== 0 || denied.failures.length !== 0
+    : denied.exitCode !== 1 || denied.failures.length !== 1 || denied.failures[0] !== expectedFailure
+  ) {
+    return null;
+  }
+  return distinguishesDenial;
+}
+
 function summarizeBrowserStorageEvidence(evidence) {
   const result = parseBrowserStorageEvidence(evidence);
   if (result?.stage === "complete" && !Object.hasOwn(result, "driverError")) {
@@ -195,22 +238,8 @@ function summarizeBrowserStorageEvidence(evidence) {
       phase?.exitCode === 0 && Array.isArray(phase.witness) && phase.witness.length === 1 &&
       phase.witness[0] === AVAILABLE && Array.isArray(phase.failures) && phase.failures.length === 0
     );
-    const denied = result.denied;
-    const witness = Array.isArray(denied?.witness) && denied.witness.length === 1 &&
-      typeof denied.witness[0] === "string" && DENIED.exec(denied.witness[0]);
-    if (!intact || !readable || !witness ||
-      !Array.isArray(denied.failures) ||
-      (denied.exitCode !== 0 && denied.exitCode !== 1) ||
-      witness[2] !== "False" || witness[4] !== "False"
-    ) {
-      return null;
-    }
-    const distinguishesDenial = witness[1] === "False" && witness[3] === "False";
-    const expectedFailure = witness[1] === "True" ? SEEDED_FAILURE : MISSING_FAILURE;
-    if (distinguishesDenial
-      ? denied.exitCode !== 0 || denied.failures.length !== 0
-      : denied.exitCode !== 1 || denied.failures.length !== 1 || denied.failures[0] !== expectedFailure
-    ) {
+    const distinguishesDenial = summarizeDeniedPhase(result.denied);
+    if (!intact || result.restoredBackingBytes !== true || !readable || distinguishesDenial === null) {
       return null;
     }
     const witnessResult = { preferencesDigest: result.preferencesDigest, distinguishesDenial };

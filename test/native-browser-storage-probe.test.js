@@ -33,6 +33,7 @@ function receipt(status) {
     linuxSource: LINUX_SOURCE,
     stage: "complete",
     preferencesDigest: "b".repeat(64),
+    restoredBackingBytes: true,
     seed: readable,
     available: readable,
     restored: readable,
@@ -65,6 +66,7 @@ test("incomplete controls report only a known stage or finite diagnostic", () =>
   })), "preference-copy preference-copy=missing");
   const cached = JSON.stringify({
     ...initial,
+    stage: "denied",
     denied: {
       exitCode: 1,
       witness: [],
@@ -179,6 +181,28 @@ test("a compiler receipt only reports finite diagnostics and bounded CS codes", 
   })), "compile");
 });
 
+test("a failed recovery retains the distinct denial and backing-byte evidence", () => {
+  const partial = {
+    ...receipt("True"),
+    stage: "restored",
+    restoredBackingBytes: true,
+    restored: {
+      exitCode: 1, diagnostic: "fixture-readable-control-failed",
+      failures: ["The raw seed changed."], logPresent: true
+    }
+  };
+  const evidence = JSON.stringify(partial);
+  assert.equal(summarizeBrowserStorageEvidence(evidence), null);
+  assert.equal(diagnoseBrowserStorageEvidence(evidence),
+    "restored diagnostic=fixture-readable-control-failed readable-failure=raw-seed-changed " +
+    "denied=reported-available restored-backing-bytes=true editor-exit=1 editor-log-present=true");
+  const driverError = JSON.stringify({ ...partial, driverError: { kind: "OSError", line: 464, errno: 13 } });
+  assert.equal(summarizeBrowserStorageEvidence(driverError), null);
+  assert.equal(diagnoseBrowserStorageEvidence(driverError),
+    "restored driver-error=OSError driver-line=464 driver-errno=13 " +
+    "denied=reported-available restored-backing-bytes=true");
+});
+
 test("a missing baseline, access witness, or restored control stays inconclusive", () => {
   const initial = receipt("False");
   for (const result of [
@@ -198,6 +222,8 @@ test("contradictory readable or denied controls stay inconclusive", () => {
   for (const result of [
     { ...passed, available: { ...passed.available, witness: [AVAILABLE, AVAILABLE] } },
     { ...passed, restored: { ...passed.restored, failures: ["unexpected failure"] } },
+    { ...passed, restoredBackingBytes: undefined },
+    { ...passed, restoredBackingBytes: false },
     { ...passed, denied: { ...passed.denied, witness: [
       ...passed.denied.witness, ...mismatch.denied.witness
     ] } },
@@ -294,13 +320,17 @@ if method == "Seed":
         prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
 if method == "VerifyAvailable" and project.name == "Denied" and layout == "both-after-restore":
     prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
+timestamp = project / "denied-timestamp"
 if method == "VerifyDenied":
     assert prefs.stat().st_mode & 0o777 == 0
+    timestamp.write_text(str(prefs.stat().st_mtime_ns))
     if layout == "both-during-denial":
         prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
     log.write_text("BrowserStorage denied control: presentStatus=False, present=False, absentStatus=False, absent=False.")
 else:
     assert prefs.read_bytes() == b"persisted"
+    if project.name == "Denied":
+        assert prefs.stat().st_mtime_ns > int(timestamp.read_text())
     log.write_text(${JSON.stringify(AVAILABLE)})
 `, { mode: 0o700 });
   const componentDigests = Object.fromEntries([runtime, compiler, standard, core].map((file) => [
