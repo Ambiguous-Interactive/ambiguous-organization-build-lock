@@ -191,7 +191,7 @@ sources = [Path(arg).name for arg in args if arg.endswith(".cs")]
 assert set(sources) == {"BrowserStorage.cs", "LinuxEditorPlayerPrefs.cs", "BrowserStorageProbe.cs"} and len(sources) == 3
 assert os.environ.get("UNRELATED_ENV") is None
 output = Path(next(arg.removeprefix("-out:") for arg in args if arg.startswith("-out:")))
-assert Path.cwd() == output.parent
+assert Path.cwd() == output.parent.resolve()
 with (output.parent / "compiler-runs").open("a") as trace:
     trace.write("compiled\\n")
 if ${JSON.stringify(mode)} == "failing":
