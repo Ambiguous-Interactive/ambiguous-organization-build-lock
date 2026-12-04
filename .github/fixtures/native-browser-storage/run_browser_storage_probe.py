@@ -91,6 +91,12 @@ FAILURES = (
     "Denied missing key was reported as available.",
     "The native PlayerPrefs backend can still answer from a readable cache.",
     "The Editor could still open the preference file.",
+    "Seed domain already contains the raw key.",
+    "The raw seed changed.",
+    "The missing-key control is invalid.",
+    "BrowserStorage missed a present raw key.",
+    "BrowserStorage could not distinguish a readable missing key.",
+    "BrowserStorage changed the raw value.",
 )
 
 
@@ -456,6 +462,13 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
                 report["stage"] = "restored"
                 if not os.path.samestat(owned, copied.lstat()):
                     raise RuntimeError("The owned preference file changed identity.")
+                destination.seek(0)
+                report["restoredBackingBytes"] = destination.read(maximum + 1) == original
+                if not report["restoredBackingBytes"]:
+                    raise RuntimeError("The restored preference file changed before the Editor read it.")
+                if platform.system() == "Darwin":
+                    # Announce the accessibility change to readers that key freshness on modification time.
+                    os.utime(descriptor, ns=(os.fstat(descriptor).st_atime_ns, time.time_ns()))
                 record_phase(report, "restored", editor, denied, company, denied_product, "VerifyAvailable", copied)
                 require_readable(report["restored"])
                 report["stage"] = "integrity"
