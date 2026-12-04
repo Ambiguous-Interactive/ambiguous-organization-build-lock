@@ -29,20 +29,6 @@
       "expiresAt": "2026-12-04T07:14:37.891Z",
       "runnerId": "DAD-MACHINE",
       "jobId": "144782858201"
-    },
-    {
-      "holderId": "Ambiguous-Interactive/ambiguous-organization-build-lock:47258985627:macos:default",
-      "repository": "Ambiguous-Interactive/ambiguous-organization-build-lock",
-      "workflow": "Qualify native Unity license return",
-      "job": "macos",
-      "runId": "47258985627",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/ambiguous-organization-build-lock/actions/runs/47258985627",
-      "queuedAt": "2026-12-04T03:25:30.441Z",
-      "acquiredAt": "2026-12-04T03:25:32.082Z",
-      "expiresAt": "2026-12-04T04:10:32.082Z",
-      "runnerId": "mac-mini",
-      "jobId": "144793489461"
     }
   ],
   "queue": [
@@ -59,7 +45,23 @@
       "jobId": "144778664443"
     }
   ],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "4c12107e-f555-4e24-bf7f-5baf0576db62",
+      "holderId": "Ambiguous-Interactive/ambiguous-organization-build-lock:47258985627:macos:default",
+      "repository": "Ambiguous-Interactive/ambiguous-organization-build-lock",
+      "workflow": "Qualify native Unity license return",
+      "job": "macos",
+      "runId": "47258985627",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/ambiguous-organization-build-lock/actions/runs/47258985627",
+      "runnerId": "mac-mini",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-04T03:26:23.866Z",
+      "availableAt": "2026-12-04T03:26:24.866Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-04T03:25:46.847Z"
+  "updatedAt": "2026-12-04T03:26:23.866Z"
 }
