@@ -39,6 +39,10 @@ const EDITOR_DIAGNOSTICS = new Set([
   "editor-timed-out",
   "editor-launch-failed"
 ]);
+const EDITOR_STARTUP_MARKERS = new Set([
+  "bee-script-node", "bee-backend-error", "socket-path-length", "managed-host-error",
+  "assembly-reference-error", "api-updater-error", "file-access-error"
+]);
 const DENIED =
   /^BrowserStorage denied control: presentStatus=(True|False), present=(True|False), absentStatus=(True|False), absent=(True|False)\.$/;
 
@@ -110,6 +114,13 @@ function parseBrowserStorageEvidence(evidence) {
   }
 }
 
+function appendCompilerCodes(details, codes) {
+  if (Array.isArray(codes) && codes.length > 0 && codes.length <= 8 &&
+    codes.every((code) => typeof code === "string" && /^CS[0-9]{4}$/.test(code))) {
+    details.push(`compiler-codes=${codes.join(",")}`);
+  }
+}
+
 function diagnoseBrowserStorageEvidence(evidence) {
   const result = parseBrowserStorageEvidence(evidence);
   if (!result) {
@@ -126,10 +137,7 @@ function diagnoseBrowserStorageEvidence(evidence) {
     } else if (compile?.exitCode === null) {
       details.push("compiler-exit=unavailable");
     }
-    if (Array.isArray(compile?.codes) && compile.codes.length > 0 && compile.codes.length <= 8 &&
-      compile.codes.every((code) => typeof code === "string" && /^CS[0-9]{4}$/.test(code))) {
-      details.push(`compiler-codes=${compile.codes.join(",")}`);
-    }
+    appendCompilerCodes(details, compile?.codes);
     return details.join(" ");
   }
   const failure = result.denied?.failures?.[0];
@@ -146,6 +154,12 @@ function diagnoseBrowserStorageEvidence(evidence) {
   }
   if (typeof phase?.logPresent === "boolean") {
     details.push(`editor-log-present=${phase.logPresent}`);
+  }
+  appendCompilerCodes(details, phase?.compilerCodes);
+  const markers = phase?.startupMarkers;
+  if (Array.isArray(markers) && markers.length > 0 && markers.length <= EDITOR_STARTUP_MARKERS.size &&
+    markers.every((marker) => EDITOR_STARTUP_MARKERS.has(marker))) {
+    details.push(`startup-markers=${markers.join(",")}`);
   }
   return details.join(" ");
 }

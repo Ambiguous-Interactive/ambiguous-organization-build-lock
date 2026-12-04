@@ -88,6 +88,12 @@ test("the incomplete summary emits only bounded Editor exit codes, log bits and 
   assert.equal(diagnoseBrowserStorageEvidence(evidence({
     exitCode: "-11", logPresent: true, diagnostic: "private/path"
   })), "seed editor-log-present=true");
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({
+    exitCode: 1, compilerCodes: ["CS0103"], startupMarkers: ["bee-script-node", "socket-path-length"]
+  })), "seed editor-exit=1 compiler-codes=CS0103 startup-markers=bee-script-node,socket-path-length");
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({
+    exitCode: 1, compilerCodes: ["CS0103", "private"], startupMarkers: ["bee-script-node", "::error::private"]
+  })), "seed editor-exit=1");
 });
 
 test("a compiler receipt only reports finite diagnostics and bounded CS codes", () => {
@@ -321,7 +327,21 @@ for (const { label, source, expected } of [
     label: "compiler error before a long log tail",
     source: `log.write_text("/private/synthetic.cs(4,2): error CS0103: private detail\\n" + "\\n" * 600000)
 sys.exit(17)`,
-    expected: { exitCode: 17, logPresent: true, diagnostic: "editor-compilation-failed", witness: [], failures: [] }
+    expected: {
+      exitCode: 17, logPresent: true, diagnostic: "editor-compilation-failed",
+      witness: [], failures: [], compilerCodes: ["CS0103"]
+    }
+  },
+  {
+    label: "Bee-node failure in child stderr",
+    source: `log.write_text("Scripts have compiler errors.\\n")
+print("## Script Compilation Error for /private/owned", file=sys.stderr)
+print("AF_UNIX path too long: /private/socket; error CS1001: /private/detail", file=sys.stderr)
+sys.exit(1)`,
+    expected: {
+      exitCode: 1, logPresent: true, diagnostic: "editor-compilation-failed",
+      witness: [], failures: [], compilerCodes: ["CS1001"], startupMarkers: ["bee-script-node", "socket-path-length"]
+    }
   },
   {
     label: "owned-domain failure and unexpected witness text",

@@ -158,6 +158,8 @@ test("residual or unreadable macOS licensing state leaves cleanup unknown", asyn
 
 test("macOS runs the owned BrowserStorage probe between activation and return", async (t) => {
   const env = fixture(t);
+  const probeParent = path.join(env.RUNNER_TEMP, "probe-parent");
+  fs.mkdirSync(probeParent);
   const states = [
     { present: false, issuedSerial: false },
     { present: true, issuedSerial: true },
@@ -173,6 +175,7 @@ test("macOS runs the owned BrowserStorage probe between activation and return", 
   let bundleChecked = false;
   const actual = await executeMacosCanary({
     env,
+    probeTemp: probeParent,
     verify: async () => {},
     verifyBundle: async (editor, options) => {
       assert.match(editor, /Unity\.app\/Contents\/MacOS\/Unity$/);
@@ -196,6 +199,8 @@ test("macOS runs the owned BrowserStorage probe between activation and return", 
         assert.equal(options.childEnvironment.WUH_NATIVE_EDITOR_LICENSE_ACQUIRED, "true");
         assert.equal(options.childEnvironment["INPUT_UNITY-PASSWORD"], undefined);
         const folder = path.dirname(options.argumentsList[0]);
+        assert.equal(path.dirname(folder), probeParent);
+        assert.equal(options.childEnvironment.TMPDIR, folder);
         assert.equal(fs.readFileSync(path.join(folder, "BrowserStorage.cs"), "utf8"), "source");
         assert.equal(fs.readFileSync(path.join(folder, "LinuxEditorPlayerPrefs.cs"), "utf8"), "linux source");
         return proof('{"probe":"test receipt"}');
@@ -208,7 +213,7 @@ test("macOS runs the owned BrowserStorage probe between activation and return", 
   assert.equal(actual.browserStorageEvidence, '{"probe":"test receipt"}');
   assert.equal(actual.evidence.toString("utf8"), RETURN_PROOF);
   assert.equal(actual.canarySucceeded, true);
-  assert.deepEqual(fs.readdirSync(env.RUNNER_TEMP), []);
+  assert.deepEqual(fs.readdirSync(probeParent), []);
 });
 
 test("macOS refuses the optional compiler without a verified seal and still returns the license", async (t) => {
@@ -266,6 +271,7 @@ test("macOS removes owned probe preferences after an interrupted controller befo
   let scratch;
   const actual = await executeMacosCanary({
     env,
+    probeTemp: env.RUNNER_TEMP,
     verify: async () => {},
     verifyBundle: async () => {},
     licenseState: () => states.shift(),
@@ -309,6 +315,7 @@ test("macOS sweeps the other probe file when one owned name changes type", async
   let denied;
   const result = await executeMacosCanary({
     env,
+    probeTemp: env.RUNNER_TEMP,
     verify: async () => {},
     verifyBundle: async () => {},
     licenseState: () => states.shift(),
