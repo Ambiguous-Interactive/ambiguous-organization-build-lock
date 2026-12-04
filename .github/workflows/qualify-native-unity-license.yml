@@ -63,7 +63,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Ambiguous-Interactive/unity-helpers
-          ref: beb44e7864216c59d57ce6e64f8ca4b65eff8366
+          ref: 74e05ae7c3e81b989414faa1072cda94981a2b81
           path: native-probe-source
           sparse-checkout: "Runtime/Core/Helper/BrowserStorage.cs\nRuntime/Core/Helper/LinuxEditorPlayerPrefs.cs"
           sparse-checkout-cone-mode: false
@@ -160,7 +160,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Ambiguous-Interactive/unity-helpers
-          ref: beb44e7864216c59d57ce6e64f8ca4b65eff8366
+          ref: 74e05ae7c3e81b989414faa1072cda94981a2b81
           path: native-probe-source
           sparse-checkout: "Runtime/Core/Helper/BrowserStorage.cs\nRuntime/Core/Helper/LinuxEditorPlayerPrefs.cs"
           sparse-checkout-cone-mode: false
