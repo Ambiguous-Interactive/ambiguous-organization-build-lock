@@ -166,7 +166,8 @@ test("macOS runs the owned BrowserStorage probe between activation and return", 
   const probe = {
     driver: Buffer.from("driver"),
     managed: Buffer.from("managed"),
-    source: Buffer.from("source")
+    source: Buffer.from("source"),
+    linuxSource: Buffer.from("linux source")
   };
   const calls = [];
   const actual = await executeMacosCanary({
@@ -188,6 +189,7 @@ test("macOS runs the owned BrowserStorage probe between activation and return", 
         assert.equal(options.childEnvironment["INPUT_UNITY-PASSWORD"], undefined);
         const folder = path.dirname(options.argumentsList[0]);
         assert.equal(fs.readFileSync(path.join(folder, "BrowserStorage.cs"), "utf8"), "source");
+        assert.equal(fs.readFileSync(path.join(folder, "LinuxEditorPlayerPrefs.cs"), "utf8"), "linux source");
         return proof('{"probe":"test receipt"}');
       }
       assert.ok(options.argumentsList.includes("-returnlicense"));
@@ -215,7 +217,8 @@ test("macOS removes owned probe preferences after an interrupted controller befo
   const probe = {
     driver: Buffer.from("driver"),
     managed: Buffer.from("managed"),
-    source: Buffer.from("source")
+    source: Buffer.from("source"),
+    linuxSource: Buffer.from("linux source")
   };
   let scratch;
   const actual = await executeMacosCanary({
@@ -264,7 +267,9 @@ test("macOS sweeps the other probe file when one owned name changes type", async
     env,
     verify: async () => {},
     licenseState: () => states.shift(),
-    browserStorageProbe: { driver: Buffer.alloc(1), managed: Buffer.alloc(1), source: Buffer.alloc(1) },
+    browserStorageProbe: {
+      driver: Buffer.alloc(1), managed: Buffer.alloc(1), source: Buffer.alloc(1), linuxSource: Buffer.alloc(1)
+    },
     preferenceRoot: env.RUNNER_TEMP,
     log() {},
     capture: async ({ executable, argumentsList }) => {

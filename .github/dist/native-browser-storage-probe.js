@@ -6,7 +6,8 @@ const path = require("node:path");
 const { TextDecoder } = require("node:util");
 
 const MAX_FIXTURE_BYTES = 32 * 1024;
-const SOURCE_DIGEST = "68aa4d9463f0246aa0748f2e6fc7740df73edbe72c79f4bef81e91100b9c03b7";
+const SOURCE_DIGEST = "2904c752cd8c60bf28eeb0a0b8bf322efd777c6047a0ff00e8924feff6c9b72a";
+const LINUX_SOURCE_DIGEST = "2887a7637067391e21cbf7fb41d95b41dd36020b45ebbb583584475cbdca5dde";
 const FIXTURE = path.join(__dirname, "..", "fixtures", "native-browser-storage");
 const AVAILABLE = "BrowserStorage native available and raw-value checks passed.";
 const SEEDED_FAILURE = "Denied seeded key was reported as available.";
@@ -17,6 +18,18 @@ const DENIED_FAILURES = new Map([
 ]);
 const PROBE_STAGES = new Set([
   "seed", "available", "preference-copy", "denied", "restored", "integrity", "cleanup", "complete"
+]);
+const EDITOR_PHASES = new Set(["seed", "available", "denied", "restored"]);
+const EDITOR_DIAGNOSTICS = new Set([
+  "fixture-domain-mismatch",
+  "fixture-readable-control-failed",
+  "editor-license-unavailable",
+  "editor-compilation-failed",
+  "editor-method-unavailable",
+  "editor-batch-aborted",
+  "editor-log-unreadable",
+  "editor-timed-out",
+  "editor-launch-failed"
 ]);
 const DENIED =
   /^BrowserStorage denied control: presentStatus=(True|False), present=(True|False), absentStatus=(True|False), absent=(True|False)\.$/;
@@ -52,6 +65,14 @@ function canonicalizeCheckedOutSource(bytes) {
   return Buffer.from(text.replaceAll("\r\n", "\n"), "utf8");
 }
 
+function readPinnedSource(directory, filename, digest) {
+  const source = canonicalizeCheckedOutSource(readFixture(path.join(directory, filename)));
+  if (crypto.createHash("sha256").update(source).digest("hex") !== digest) {
+    throw new Error("BrowserStorage source does not match the reviewed pin.");
+  }
+  return source;
+}
+
 function loadBrowserStorageProbe(env) {
   if (env["INPUT_BROWSER-STORAGE-PROBE"] !== "true") {
     return undefined;
@@ -59,14 +80,10 @@ function loadBrowserStorageProbe(env) {
   if (!path.isAbsolute(env.GITHUB_WORKSPACE || "")) {
     throw new Error("The BrowserStorage fixture requires an absolute workspace.");
   }
-  const source = canonicalizeCheckedOutSource(readFixture(path.join(
-    env.GITHUB_WORKSPACE, "native-probe-source", "Runtime", "Core", "Helper", "BrowserStorage.cs"
-  )));
-  if (crypto.createHash("sha256").update(source).digest("hex") !== SOURCE_DIGEST) {
-    throw new Error("BrowserStorage source does not match the reviewed baseline.");
-  }
+  const directory = path.join(env.GITHUB_WORKSPACE, "native-probe-source", "Runtime", "Core", "Helper");
   return {
-    source,
+    source: readPinnedSource(directory, "BrowserStorage.cs", SOURCE_DIGEST),
+    linuxSource: readPinnedSource(directory, "LinuxEditorPlayerPrefs.cs", LINUX_SOURCE_DIGEST),
     driver: readFixture(path.join(FIXTURE, "run_browser_storage_probe.py")),
     managed: readFixture(path.join(FIXTURE, "BrowserStorageProbe.cs"))
   };
@@ -78,7 +95,8 @@ function parseBrowserStorageEvidence(evidence) {
       return null;
     }
     const result = JSON.parse(evidence);
-    return result?.packageSource === SOURCE_DIGEST && PROBE_STAGES.has(result.stage) ? result : null;
+    return result?.packageSource === SOURCE_DIGEST && result.linuxSource === LINUX_SOURCE_DIGEST &&
+      PROBE_STAGES.has(result.stage) ? result : null;
   } catch {
     return null;
   }
@@ -90,7 +108,21 @@ function diagnoseBrowserStorageEvidence(evidence) {
     return "receipt-unavailable";
   }
   const failure = result.denied?.failures?.[0];
-  return DENIED_FAILURES.get(failure) || result.stage;
+  const details = [DENIED_FAILURES.get(failure) || result.stage];
+  const phase = result.stage === "complete" ? result.denied :
+    (EDITOR_PHASES.has(result.stage) ? result[result.stage] : undefined);
+  if (EDITOR_DIAGNOSTICS.has(phase?.diagnostic)) {
+    details.push(`diagnostic=${phase.diagnostic}`);
+  }
+  if (Number.isInteger(phase?.exitCode) && phase.exitCode >= -127 && phase.exitCode <= 255) {
+    details.push(`editor-exit=${phase.exitCode}`);
+  } else if (phase?.exitCode === null) {
+    details.push("editor-exit=unavailable");
+  }
+  if (typeof phase?.logPresent === "boolean") {
+    details.push(`editor-log-present=${phase.logPresent}`);
+  }
+  return details.join(" ");
 }
 
 function summarizeBrowserStorageEvidence(evidence) {

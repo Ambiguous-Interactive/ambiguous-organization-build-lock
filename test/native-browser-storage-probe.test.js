@@ -13,7 +13,8 @@ const {
   summarizeBrowserStorageEvidence
 } = require("../.github/dist/native-browser-storage-probe");
 
-const SOURCE = "68aa4d9463f0246aa0748f2e6fc7740df73edbe72c79f4bef81e91100b9c03b7";
+const SOURCE = "2904c752cd8c60bf28eeb0a0b8bf322efd777c6047a0ff00e8924feff6c9b72a";
+const LINUX_SOURCE = "2887a7637067391e21cbf7fb41d95b41dd36020b45ebbb583584475cbdca5dde";
 const AVAILABLE = "BrowserStorage native available and raw-value checks passed.";
 
 test("the source pin uses blob line endings and preserves all other source content", () => {
@@ -28,6 +29,7 @@ function receipt(status) {
   const readable = { exitCode: 0, witness: [AVAILABLE], failures: [] };
   return {
     packageSource: SOURCE,
+    linuxSource: LINUX_SOURCE,
     stage: "complete",
     preferencesDigest: "b".repeat(64),
     seed: readable,
@@ -66,15 +68,32 @@ test("incomplete controls report only a known stage or finite diagnostic", () =>
     }
   });
   assert.equal(summarizeBrowserStorageEvidence(cached), null);
-  assert.equal(diagnoseBrowserStorageEvidence(cached), "native-cache-readable");
+  assert.equal(diagnoseBrowserStorageEvidence(cached), "native-cache-readable editor-exit=1");
   assert.equal(diagnoseBrowserStorageEvidence(JSON.stringify({ ...initial, stage: "unknown" })),
     "receipt-unavailable");
+});
+
+test("the incomplete summary emits only bounded Editor exit codes, log bits and known diagnostics", () => {
+  const evidence = (seed) => JSON.stringify({ packageSource: SOURCE, linuxSource: LINUX_SOURCE, stage: "seed", seed });
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({
+    exitCode: -11, logPresent: true, diagnostic: "editor-compilation-failed"
+  })), "seed diagnostic=editor-compilation-failed editor-exit=-11 editor-log-present=true");
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({
+    exitCode: null, logPresent: false, diagnostic: "editor-timed-out"
+  })), "seed diagnostic=editor-timed-out editor-exit=unavailable editor-log-present=false");
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({
+    exitCode: 256, logPresent: "false", diagnostic: "raw startup error ::error::private detail"
+  })), "seed");
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({
+    exitCode: "-11", logPresent: true, diagnostic: "private/path"
+  })), "seed editor-log-present=true");
 });
 
 test("a missing baseline, access witness, or restored control stays inconclusive", () => {
   const initial = receipt("False");
   for (const result of [
     { ...initial, packageSource: "e".repeat(64) },
+    { ...initial, linuxSource: "e".repeat(64) },
     { ...initial, restored: undefined },
     { ...initial, denied: { ...initial.denied, witness: [] } },
     { ...initial, denied: { ...initial.denied, exitCode: 1 } }
@@ -109,19 +128,138 @@ test("optional probe reads only the exact checked-out BrowserStorage baseline", 
   fs.writeFileSync(source, "different");
   assert.throws(() => loadBrowserStorageProbe({
     "INPUT_BROWSER-STORAGE-PROBE": "true", GITHUB_WORKSPACE: workspace
-  }), /does not match the reviewed baseline/);
+  }), /does not match the reviewed pin/);
 });
 
-test("the Linux driver preserves an unrelated file when the denied name changes", {
-  skip: process.platform !== "linux"
-}, (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "native-browser-storage-custody-"));
+function syntheticDriver(t) {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "native-browser-storage-driver-"));
   t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
   const fixture = path.join(__dirname, "../.github/fixtures/native-browser-storage");
   const driver = path.join(workspace, "run_browser_storage_probe.py");
   fs.copyFileSync(path.join(fixture, path.basename(driver)), driver);
   fs.copyFileSync(path.join(fixture, "BrowserStorageProbe.cs"), path.join(workspace, "BrowserStorageProbe.cs"));
   fs.writeFileSync(path.join(workspace, "BrowserStorage.cs"), "synthetic baseline");
+  fs.writeFileSync(path.join(workspace, "LinuxEditorPlayerPrefs.cs"), "synthetic linux helper");
+  return { workspace, driver };
+}
+
+for (const { label, source, expected } of [
+  {
+    label: "missing early Editor log",
+    source: "sys.exit(197)",
+    expected: { exitCode: 197, logPresent: false, diagnostic: null, witness: [], failures: [] }
+  },
+  {
+    label: "compiler error before a long log tail",
+    source: `log.write_text("/private/synthetic.cs(4,2): error CS0103: private detail\\n" + "\\n" * 600000)
+sys.exit(17)`,
+    expected: { exitCode: 17, logPresent: true, diagnostic: "editor-compilation-failed", witness: [], failures: [] }
+  },
+  {
+    label: "owned-domain failure and unexpected witness text",
+    source: `log.write_text("The Editor is outside the disposable BrowserStorage preference domain.\\n"
+               + ${JSON.stringify(AVAILABLE + " private detail\n")})
+sys.exit(3)`,
+    expected: {
+      exitCode: 3,
+      logPresent: true,
+      diagnostic: "fixture-domain-mismatch",
+      witness: ["Invalid probe witness."],
+      failures: []
+    }
+  }
+]) {
+  test(`the Python fixture classifies ${label} without copying raw log text`, {
+    skip: process.platform !== "linux"
+  }, (t) => {
+    const { workspace, driver } = syntheticDriver(t);
+    const editor = path.join(workspace, "controlled-editor");
+    fs.writeFileSync(editor, `#!/usr/bin/python3
+from pathlib import Path
+import sys
+log = Path(sys.argv[sys.argv.index("-logFile") + 1])
+print("private raw stdout")
+print("private raw stderr", file=sys.stderr)
+${source}
+`, { mode: 0o700 });
+    const result = spawnSync("/usr/bin/python3", [driver, "--editor", editor], {
+      env: {
+        XDG_CONFIG_HOME: path.join(workspace, "config"),
+        WUH_NATIVE_EDITOR_LICENSE_ACQUIRED: "true"
+      },
+      encoding: "utf8",
+      timeout: 10_000
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr, "");
+    assert.doesNotMatch(result.stdout, /private/);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.stage, "seed");
+    assert.deepEqual(report.seed, expected);
+  });
+}
+
+test("a denied-phase launch failure or timeout retains diagnostics and does not launch restoration", {
+  skip: process.platform !== "linux"
+}, (t) => {
+  const { workspace, driver } = syntheticDriver(t);
+  const mockedRun = `
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+
+spec = importlib.util.spec_from_file_location("fixture", sys.argv[1])
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+methods = []
+def synthetic_editor(command, *, env, **kwargs):
+    method = command[command.index("-executeMethod") + 1].rsplit(".", 1)[-1]
+    methods.append(method)
+    prefs = Path(env["WUH_BROWSER_STORAGE_PREFS_PATH"])
+    if method == "Seed":
+        prefs.parent.mkdir(parents=True)
+        prefs.write_bytes(b"existing")
+    if method == "VerifyDenied":
+        if sys.argv[3] == "timeout":
+            raise subprocess.TimeoutExpired(command, 150)
+        raise OSError("private launch failure")
+    logfile = Path(command[command.index("-logFile") + 1])
+    logfile.write_text(fixture.AVAILABLE, encoding="utf-8")
+    return subprocess.CompletedProcess(command, 0)
+fixture.subprocess.run = synthetic_editor
+assert not fixture.run(Path("/fake"), Path(sys.argv[2]), "WuhBrowserStorage1134" + "1" * 32)
+assert methods == ["Seed", "VerifyAvailable", "VerifyDenied"]
+`;
+  for (const [outcome, expected] of [
+    ["timeout", "editor-timed-out"],
+    ["launch-failure", "editor-launch-failed"]
+  ]) {
+    const result = spawnSync("/usr/bin/python3", [
+      "-B", "-c", mockedRun, driver, path.join(workspace, outcome), outcome
+    ], {
+      env: { XDG_CONFIG_HOME: path.join(workspace, "config") },
+      encoding: "utf8",
+      timeout: 10_000
+    });
+    assert.ifError(result.error);
+    assert.equal(result.stderr, "");
+    assert.equal(result.status, 0);
+    assert.doesNotMatch(result.stdout, /private/);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.stage, "denied");
+    assert.equal(report.restored, undefined);
+    assert.deepEqual(report.denied, {
+      exitCode: null, logPresent: false, diagnostic: expected, witness: [], failures: []
+    });
+  }
+});
+
+test("the Linux driver preserves an unrelated file when the denied name changes", {
+  skip: process.platform !== "linux"
+}, (t) => {
+  const { workspace, driver } = syntheticDriver(t);
   const unrelated = path.join(workspace, "unrelated");
   fs.writeFileSync(unrelated, "keep", { mode: 0o400 });
   const editor = path.join(workspace, "controlled-editor");

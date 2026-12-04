@@ -11,7 +11,7 @@ on:
           - macos
           - linux
       browser-storage-probe:
-        description: Run the fixed BrowserStorage native Editor baseline
+        description: Check BrowserStorage in the native Editor
         type: boolean
         required: false
         default: false
@@ -58,14 +58,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check out the reviewed BrowserStorage baseline
+      - name: Check out the reviewed BrowserStorage sources
         if: inputs.browser-storage-probe
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Ambiguous-Interactive/unity-helpers
-          ref: a809b292b67a1419895f7ee0afaaf571c64fc3ca
+          ref: 3e159679cb326ae4a419adf2bf979369ec274bac
           path: native-probe-source
-          sparse-checkout: Runtime/Core/Helper/BrowserStorage.cs
+          sparse-checkout: "Runtime/Core/Helper/BrowserStorage.cs\nRuntime/Core/Helper/LinuxEditorPlayerPrefs.cs"
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -155,14 +155,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check out the reviewed BrowserStorage baseline
+      - name: Check out the reviewed BrowserStorage sources
         if: inputs.browser-storage-probe
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Ambiguous-Interactive/unity-helpers
-          ref: a809b292b67a1419895f7ee0afaaf571c64fc3ca
+          ref: 3e159679cb326ae4a419adf2bf979369ec274bac
           path: native-probe-source
-          sparse-checkout: Runtime/Core/Helper/BrowserStorage.cs
+          sparse-checkout: "Runtime/Core/Helper/BrowserStorage.cs\nRuntime/Core/Helper/LinuxEditorPlayerPrefs.cs"
           sparse-checkout-cone-mode: false
           persist-credentials: false
 

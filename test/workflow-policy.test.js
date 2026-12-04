@@ -1364,11 +1364,13 @@ test("native canary jobs keep the same typed cleanup sequence and an exact fallb
     platform: "${{ inputs.platform }}",
     "browser-storage-probe": "${{ inputs.browser-storage-probe }}"
   });
-  const source = macos.find((step) => step.name === "Check out the reviewed BrowserStorage baseline");
+  const source = macos.find((step) => step.name === "Check out the reviewed BrowserStorage sources");
   assert.equal(source.if, "inputs.browser-storage-probe");
   assert.equal(source.with.repository, "Ambiguous-Interactive/unity-helpers");
-  assert.equal(source.with.ref, "a809b292b67a1419895f7ee0afaaf571c64fc3ca");
-  assert.equal(source.with["sparse-checkout"], "Runtime/Core/Helper/BrowserStorage.cs");
+  assert.equal(source.with.ref, "3e159679cb326ae4a419adf2bf979369ec274bac");
+  assert.equal(source.with["sparse-checkout"], [
+    "Runtime/Core/Helper/BrowserStorage.cs", "Runtime/Core/Helper/LinuxEditorPlayerPrefs.cs"
+  ].join("\\n"));
   assert.equal(source.with["persist-credentials"], "false");
   assert.ok(macos.indexOf(preflight) < macos.findIndex((step) => step.id === "lock"));
   assert.equal(macos.some((step) => step.uses?.startsWith("actions/setup-node@")), false);
