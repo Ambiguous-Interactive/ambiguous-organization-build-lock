@@ -388,6 +388,49 @@ ${source}
   });
 }
 
+test("the Editor console retains bounded head and tail without saving the raw stream", {
+  skip: process.platform !== "linux"
+}, (t) => {
+  const { driver } = syntheticDriver(t);
+  const code = `
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("fixture", sys.argv[1])
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+noise = (
+    "import sys; print('head', flush=True); "
+    "sys.stdout.write('x' * 2_000_000); print('tail', file=sys.stderr, flush=True)"
+)
+status, diagnostic, (start, tail) = fixture.run_editor([sys.executable, "-c", noise], {})
+assert status == 0 and diagnostic is None
+assert len(start) == fixture.LOG_START_LIMIT and start.startswith("head")
+assert len(tail) == fixture.LOG_TAIL_LIMIT and "tail" in tail and "head" not in tail
+status, diagnostic, (start, tail) = fixture.run_editor(
+    [sys.executable, "-c", "import time; print('started', flush=True); time.sleep(10)"], {}, timeout=1
+)
+assert status is None and diagnostic == "editor-timed-out"
+assert start == tail == "started\\n"
+descendant = """import os
+if os.fork() == 0:
+    try:
+        while True:
+            os.write(1, b'child noise' * 1000)
+    except BrokenPipeError:
+        os._exit(0)
+os._exit(0)
+"""
+status, diagnostic, (start, tail) = fixture.run_editor([sys.executable, "-c", descendant], {}, timeout=10)
+assert status == 0 and diagnostic is None and "child noise" in tail
+`;
+  const result = spawnSync("/usr/bin/python3", ["-B", "-c", code, driver], {
+    encoding: "utf8", timeout: 5_000
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+});
+
 test("a denied-phase launch failure or timeout retains diagnostics and does not launch restoration", {
   skip: process.platform !== "linux"
 }, (t) => {
@@ -395,14 +438,13 @@ test("a denied-phase launch failure or timeout retains diagnostics and does not 
   const mockedRun = `
 import importlib.util
 from pathlib import Path
-import subprocess
 import sys
 
 spec = importlib.util.spec_from_file_location("fixture", sys.argv[1])
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 methods = []
-def synthetic_editor(command, *, env, **kwargs):
+def synthetic_editor(command, env):
     method = command[command.index("-executeMethod") + 1].rsplit(".", 1)[-1]
     methods.append(method)
     prefs = Path(env["WUH_BROWSER_STORAGE_PREFS_PATH"])
@@ -411,12 +453,12 @@ def synthetic_editor(command, *, env, **kwargs):
         prefs.write_bytes(b"existing")
     if method == "VerifyDenied":
         if sys.argv[3] == "timeout":
-            raise subprocess.TimeoutExpired(command, 150)
-        raise OSError("private launch failure")
+            return None, "editor-timed-out", ("", "")
+        return None, "editor-launch-failed", ("", "")
     logfile = Path(command[command.index("-logFile") + 1])
     logfile.write_text(fixture.AVAILABLE, encoding="utf-8")
-    return subprocess.CompletedProcess(command, 0)
-fixture.subprocess.run = synthetic_editor
+    return 0, None, ("", "")
+fixture.run_editor = synthetic_editor
 assert not fixture.run(Path("/fake"), Path(sys.argv[2]), "WuhBrowserStorage1134" + "1" * 32)
 assert methods == ["Seed", "VerifyAvailable", "VerifyDenied"]
 `;

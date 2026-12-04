@@ -8,9 +8,11 @@ import json
 import os
 import platform
 import re
+import selectors
 import stat
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import BinaryIO
@@ -248,6 +250,47 @@ def preference_file(company: str, product: str) -> Path:
     return config / "unity3d" / company / product / "prefs"
 
 
+def run_editor(
+    command: list[str], environment: dict[str, str], timeout: float = 150,
+) -> tuple[int | None, str | None, tuple[str, str]]:
+    start = bytearray()
+    tail = bytearray()
+    exit_code = None
+    diagnostic = None
+    try:
+        with subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+            assert child.stdout is not None
+            deadline = time.monotonic() + timeout
+            try:
+                with selectors.DefaultSelector() as console:
+                    console.register(child.stdout, selectors.EVENT_READ)
+                    while (remaining := deadline - time.monotonic()) > 0:
+                        if child.poll() is not None:
+                            # A descendant may keep the console open after the Editor exits.
+                            deadline = min(deadline, time.monotonic() + 0.5)
+                        if not console.select(min(remaining, 0.5)):
+                            if child.poll() is not None:
+                                break
+                            continue
+                        chunk = os.read(child.stdout.fileno(), LOG_START_LIMIT)
+                        if not chunk:
+                            break
+                        start.extend(chunk[:LOG_START_LIMIT - len(start)])
+                        tail.extend(chunk)
+                        del tail[:-LOG_TAIL_LIMIT]
+                exit_code = child.wait(timeout=max(0, deadline - time.monotonic()))
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    except subprocess.TimeoutExpired:
+        diagnostic = "editor-timed-out"
+    except OSError:
+        diagnostic = "editor-launch-failed"
+    return exit_code, diagnostic, (
+        start.decode("utf-8", errors="replace"), tail.decode("utf-8", errors="replace")
+    )
+
+
 def phase(editor: Path, project: Path, company: str, product: str, method: str, prefs: Path) -> dict:
     permitted = (
         "HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER",
@@ -264,20 +307,7 @@ def phase(editor: Path, project: Path, company: str, product: str, method: str, 
         str(editor), "-batchmode", "-nographics", "-quit", "-projectPath", str(project),
         "-executeMethod", f"{METHOD}.{method}", "-logFile", str(logfile),
     ]
-    exit_code = None
-    diagnostic = None
-    with tempfile.TemporaryFile(dir=project) as console:
-        try:
-            completed = subprocess.run(
-                command, env=environment, stdout=console, stderr=subprocess.STDOUT,
-                timeout=150, check=False,
-            )
-            exit_code = completed.returncode
-        except subprocess.TimeoutExpired:
-            diagnostic = "editor-timed-out"
-        except OSError:
-            diagnostic = "editor-launch-failed"
-        logs = read_log_window(console)
+    exit_code, diagnostic, logs = run_editor(command, environment)
     log_present, start, tail, log_error = read_phase_log(logfile)
     logs += (start, tail)
     if diagnostic is None:
