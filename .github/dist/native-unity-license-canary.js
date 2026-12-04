@@ -152,6 +152,7 @@ async function executeMacosBrowserStorageProbe(probe, options, capture, preferen
     fs.writeFileSync(driver, probe.driver, { mode: 0o600 });
     fs.writeFileSync(path.join(scratch, "BrowserStorage.cs"), probe.source, { mode: 0o600 });
     fs.writeFileSync(path.join(scratch, "LinuxEditorPlayerPrefs.cs"), probe.linuxSource, { mode: 0o600 });
+    fs.writeFileSync(path.join(scratch, "MacEditorPlayerPrefs.cs"), probe.macSource, { mode: 0o600 });
     fs.writeFileSync(path.join(scratch, "BrowserStorageProbe.cs"), probe.managed, { mode: 0o600 });
     staged = true;
     options.log(`BrowserStorage probe owns the macOS preference domain ${company}.`);
@@ -350,8 +351,8 @@ async function runNativeCanary({
     const behavior = witness.distinguishesDenial ? "distinguished" : "reported-available";
     const layout = witness.preferenceLayout ? ` preference-layout=${witness.preferenceLayout}` : "";
     log(`BrowserStorage Editor baseline: denied=${behavior} restored=true preferences-digest=${witness.preferencesDigest}${layout}`);
-    if (platform === "linux" && !witness.distinguishesDenial) {
-      throw new Error("Linux BrowserStorage reported an available store during verified denial.");
+    if (!witness.distinguishesDenial) {
+      throw new Error("BrowserStorage reported an available store during verified denial.");
     }
   }
   return result;

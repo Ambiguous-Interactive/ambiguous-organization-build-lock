@@ -169,7 +169,8 @@ test("macOS runs the owned BrowserStorage probe between activation and return", 
     driver: Buffer.from("driver"),
     managed: Buffer.from("managed"),
     source: Buffer.from("source"),
-    linuxSource: Buffer.from("linux source")
+    linuxSource: Buffer.from("linux source"),
+    macSource: Buffer.from("mac source")
   };
   const calls = [];
   let bundleChecked = false;
@@ -203,6 +204,7 @@ test("macOS runs the owned BrowserStorage probe between activation and return", 
         assert.equal(options.childEnvironment.TMPDIR, folder);
         assert.equal(fs.readFileSync(path.join(folder, "BrowserStorage.cs"), "utf8"), "source");
         assert.equal(fs.readFileSync(path.join(folder, "LinuxEditorPlayerPrefs.cs"), "utf8"), "linux source");
+        assert.equal(fs.readFileSync(path.join(folder, "MacEditorPlayerPrefs.cs"), "utf8"), "mac source");
         return proof('{"probe":"test receipt"}');
       }
       assert.ok(options.argumentsList.includes("-returnlicense"));
@@ -233,7 +235,8 @@ test("macOS refuses the optional compiler without a verified seal and still retu
     },
     licenseState: () => states.shift(),
     browserStorageProbe: {
-      driver: Buffer.alloc(1), managed: Buffer.alloc(1), source: Buffer.alloc(1), linuxSource: Buffer.alloc(1)
+      driver: Buffer.alloc(1), managed: Buffer.alloc(1), source: Buffer.alloc(1), linuxSource: Buffer.alloc(1),
+      macSource: Buffer.alloc(1)
     },
     capture: async ({ argumentsList }) => {
       if (argumentsList.includes("-serial")) {
@@ -266,7 +269,8 @@ test("macOS removes owned probe preferences after an interrupted controller befo
     driver: Buffer.from("driver"),
     managed: Buffer.from("managed"),
     source: Buffer.from("source"),
-    linuxSource: Buffer.from("linux source")
+    linuxSource: Buffer.from("linux source"),
+    macSource: Buffer.from("mac source")
   };
   let scratch;
   const log = [];
@@ -325,7 +329,8 @@ test("macOS sweeps the other probe file when one owned name changes type", async
     verifyBundle: async () => {},
     licenseState: () => states.shift(),
     browserStorageProbe: {
-      driver: Buffer.alloc(1), managed: Buffer.alloc(1), source: Buffer.alloc(1), linuxSource: Buffer.alloc(1)
+      driver: Buffer.alloc(1), managed: Buffer.alloc(1), source: Buffer.alloc(1), linuxSource: Buffer.alloc(1),
+      macSource: Buffer.alloc(1)
     },
     preferenceRoot: env.RUNNER_TEMP,
     log() {},

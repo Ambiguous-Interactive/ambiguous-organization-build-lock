@@ -14,8 +14,9 @@ const {
   summarizeBrowserStorageEvidence
 } = require("../.github/dist/native-browser-storage-probe");
 
-const SOURCE = "2904c752cd8c60bf28eeb0a0b8bf322efd777c6047a0ff00e8924feff6c9b72a";
+const SOURCE = "25f03e7f6589cab52e787e0f7e7aebed2c7bf904350ea1156f16f584c99e716d";
 const LINUX_SOURCE = "7e721f1e7fc3a7cd28874705a8a601af9b3146daefdc7033d839050505b2a844";
+const MAC_SOURCE = "00a092d29007ee75ad6c486cf92847e08e0367f7938de1c5339030ad66d227c3";
 const AVAILABLE = "BrowserStorage native available and raw-value checks passed.";
 
 test("the source pin uses blob line endings and preserves all other source content", () => {
@@ -31,6 +32,7 @@ function receipt(status) {
   return {
     packageSource: SOURCE,
     linuxSource: LINUX_SOURCE,
+    macSource: MAC_SOURCE,
     stage: "complete",
     preferencesDigest: "b".repeat(64),
     restoredBackingBytes: true,
@@ -80,7 +82,7 @@ test("incomplete controls report only a known stage or finite diagnostic", () =>
 });
 
 test("the incomplete summary emits only bounded Editor exit codes, log bits and known diagnostics", () => {
-  const evidence = (seed) => JSON.stringify({ packageSource: SOURCE, linuxSource: LINUX_SOURCE, stage: "seed", seed });
+  const evidence = (seed) => JSON.stringify({ packageSource: SOURCE, linuxSource: LINUX_SOURCE, macSource: MAC_SOURCE, stage: "seed", seed });
   assert.equal(diagnoseBrowserStorageEvidence(evidence({
     exitCode: -11, logPresent: true, diagnostic: "editor-compilation-failed"
   })), "seed diagnostic=editor-compilation-failed editor-exit=-11 editor-log-present=true");
@@ -164,7 +166,7 @@ assert fixture.main() == 1
 
 test("a compiler receipt only reports finite diagnostics and bounded CS codes", () => {
   const evidence = (compile) => JSON.stringify({
-    packageSource: SOURCE, linuxSource: LINUX_SOURCE, stage: "compile", compile
+    packageSource: SOURCE, linuxSource: LINUX_SOURCE, macSource: MAC_SOURCE, stage: "compile", compile
   });
   assert.equal(summarizeBrowserStorageEvidence(evidence({ exitCode: 0, codes: [] })), null);
   assert.equal(diagnoseBrowserStorageEvidence(evidence({
@@ -208,6 +210,7 @@ test("a missing baseline, access witness, or restored control stays inconclusive
   for (const result of [
     { ...initial, packageSource: "e".repeat(64) },
     { ...initial, linuxSource: "e".repeat(64) },
+    { ...initial, macSource: "e".repeat(64) },
     { ...initial, restored: undefined },
     { ...initial, denied: { ...initial.denied, witness: [] } },
     { ...initial, denied: { ...initial.denied, exitCode: 1 } }
@@ -256,6 +259,7 @@ function syntheticDriver(t) {
   fs.copyFileSync(path.join(fixture, "BrowserStorageProbe.cs"), path.join(workspace, "BrowserStorageProbe.cs"));
   fs.writeFileSync(path.join(workspace, "BrowserStorage.cs"), "synthetic baseline");
   fs.writeFileSync(path.join(workspace, "LinuxEditorPlayerPrefs.cs"), "synthetic linux helper");
+  fs.writeFileSync(path.join(workspace, "MacEditorPlayerPrefs.cs"), "synthetic macOS helper");
   return { workspace, driver };
 }
 
@@ -284,7 +288,8 @@ assert "-target:library" in args and "-define:UNITY_EDITOR,UNITY_EDITOR_OSX" in 
 references = [Path(arg.removeprefix("-reference:")).name for arg in args if arg.startswith("-reference:")]
 assert references == ["netstandard.dll", "UnityEngine.CoreModule.dll"], references
 sources = [Path(arg).name for arg in args if arg.endswith(".cs")]
-assert set(sources) == {"BrowserStorage.cs", "LinuxEditorPlayerPrefs.cs", "BrowserStorageProbe.cs"} and len(sources) == 3
+assert set(sources) == {"BrowserStorage.cs", "LinuxEditorPlayerPrefs.cs", "MacEditorPlayerPrefs.cs", "BrowserStorageProbe.cs"}
+assert len(sources) == 4
 assert os.environ.get("UNRELATED_ENV") is None
 output = Path(next(arg.removeprefix("-out:") for arg in args if arg.startswith("-out:")))
 assert Path.cwd() == output.parent.resolve()
@@ -318,18 +323,26 @@ if method == "Seed":
     prefs.write_bytes(b"persisted")
     if layout == "both-before-copy":
         prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
-if method == "VerifyAvailable" and project.name == "Denied" and layout == "both-after-restore":
+if method == "VerifyAvailable" and project.name == "Restored" and layout == "both-after-restore":
     prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
-timestamp = project / "denied-timestamp"
+denied = project.parent / "Denied"
+timestamp = denied / "denied-timestamp"
+identity = denied / "denied-inode"
 if method == "VerifyDenied":
+    assert project == denied
+    assert os.environ["WUH_BROWSER_STORAGE_PRODUCT"] == "Denied"
     assert prefs.stat().st_mode & 0o777 == 0
+    identity.write_text(str(prefs.stat().st_ino))
     timestamp.write_text(str(prefs.stat().st_mtime_ns))
     if layout == "both-during-denial":
         prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
     log.write_text("BrowserStorage denied control: presentStatus=False, present=False, absentStatus=False, absent=False.")
 else:
     assert prefs.read_bytes() == b"persisted"
-    if project.name == "Denied":
+    if os.environ["WUH_BROWSER_STORAGE_PRODUCT"] == "Denied":
+        assert project.name == "Restored"
+        assert not (project / "Library").exists()
+        assert prefs.stat().st_ino == int(identity.read_text())
         assert prefs.stat().st_mtime_ns > int(timestamp.read_text())
     log.write_text(${JSON.stringify(AVAILABLE)})
 `, { mode: 0o700 });
@@ -375,7 +388,7 @@ raise SystemExit(0 if complete else 1)
 
 const canRunSyntheticMac = process.platform !== "win32" && fs.existsSync("/usr/bin/python3");
 
-test("the macOS fixture compiles once and imports identical Editor-only DLLs in both projects", {
+test("the macOS fixture compiles once and imports identical Editor-only DLLs in all projects", {
   skip: !canRunSyntheticMac
 }, (t) => {
   const fixture = syntheticMacBundle(t);

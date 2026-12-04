@@ -1368,9 +1368,10 @@ test("native canary jobs keep the same typed cleanup sequence and an exact fallb
   const source = macos.find((step) => step.name === "Check out the reviewed BrowserStorage sources");
   assert.equal(source.if, "inputs.browser-storage-probe");
   assert.equal(source.with.repository, "Ambiguous-Interactive/unity-helpers");
-  assert.equal(source.with.ref, "74e05ae7c3e81b989414faa1072cda94981a2b81");
+  assert.equal(source.with.ref, "9da182199e29e294f60282cbd4c834aaddcaab64");
   assert.equal(source.with["sparse-checkout"], [
-    "Runtime/Core/Helper/BrowserStorage.cs", "Runtime/Core/Helper/LinuxEditorPlayerPrefs.cs"
+    "Runtime/Core/Helper/BrowserStorage.cs", "Runtime/Core/Helper/LinuxEditorPlayerPrefs.cs",
+    "Runtime/Core/Helper/MacEditorPlayerPrefs.cs"
   ].join("\\n"));
   assert.equal(source.with["persist-credentials"], "false");
   assert.ok(macos.indexOf(preflight) < macos.findIndex((step) => step.id === "lock"));
