@@ -589,18 +589,17 @@ still requires positive entitlement and serial-return evidence.
 
 For the BrowserStorage Editor checks, select the optional **browser-storage-probe**
 input. The canary verifies all three source digests from the reviewed Unity
-Helpers commit. The probe uses two unique preference domains for readable and
-denied controls and verifies the original bytes after it restores access. Both
-canaries require BrowserStorage to distinguish denial from a readable miss.
-The Linux canary sets a non-default configuration directory in its owned
-container. The macOS canary compiles an Editor-only plug-in with the signed
-Editor's bundled SDK and opens each project under a short private temporary
-path. It accepts one owned preference file with the macOS `com.` or `unity.`
-prefix. It tests recovery from a fresh project path using the same denied
-preference domain and file. When
-startup fails, the probe reports the exit code, compiler codes, and
-known startup markers from the Editor log and console. It removes the temporary
-files and keeps probe output separate from licensing evidence.
+Helpers commit. Both canaries require BrowserStorage to distinguish denial from a
+readable miss and verify the original bytes after restoring access. The Linux
+canary tests in two unique preference domains, using a non-default configuration
+directory in its owned container. The macOS canary compiles an Editor-only
+plug-in with the signed Editor's bundled SDK and opens each project under a
+short private temporary path. It accepts one owned preference file with the macOS `com.` or `unity.`
+prefix. It seeds the same domain and file used for denial and recovery. The
+denied and recovery phases each launch from a fresh project path. When startup
+fails, the probe reports the exit code, compiler codes, and known startup
+markers from the Editor log and console. It removes the temporary files and
+keeps probe output separate from licensing evidence.
 
 Keep the run ID, job, runner, exact workflow commit, return digest, and
 release outcome. Confirm the exact holder disappeared, the cooldown is
