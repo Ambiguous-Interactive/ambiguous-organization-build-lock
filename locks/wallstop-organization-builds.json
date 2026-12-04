@@ -2,34 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/DxAudio:47263145290:webgl-build:6000.5.2f1-webgl",
-    "repository": "Ambiguous-Interactive/DxAudio",
-    "workflow": "WebGL Build",
-    "job": "webgl-build",
-    "runId": "47263145290",
+    "holderId": "Ambiguous-Interactive/DxMessaging:47256640757:perf-benchmarks:perf-6000.6.0f1-standalone-comparisons",
+    "repository": "Ambiguous-Interactive/DxMessaging",
+    "workflow": "Performance Numbers",
+    "job": "perf-benchmarks",
+    "runId": "47256640757",
     "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/DxAudio/actions/runs/47263145290",
-    "queuedAt": "2026-12-04T04:14:22.377Z",
-    "acquiredAt": "2026-12-04T04:14:25.169Z",
-    "expiresAt": "2026-12-04T08:14:25.169Z",
-    "runnerId": "DAD-MACHINE",
-    "jobId": "144807355540"
+    "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/47256640757",
+    "queuedAt": "2026-12-04T04:15:01.926Z",
+    "acquiredAt": "2026-12-04T04:15:03.787Z",
+    "expiresAt": "2026-12-04T08:15:03.787Z",
+    "runnerId": "ELI-MACHINE",
+    "jobId": "144785528447"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/DxAudio:47263145290:webgl-build:6000.5.2f1-webgl",
-      "repository": "Ambiguous-Interactive/DxAudio",
-      "workflow": "WebGL Build",
-      "job": "webgl-build",
-      "runId": "47263145290",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/DxAudio/actions/runs/47263145290",
-      "queuedAt": "2026-12-04T04:14:22.377Z",
-      "acquiredAt": "2026-12-04T04:14:25.169Z",
-      "expiresAt": "2026-12-04T08:14:25.169Z",
-      "runnerId": "DAD-MACHINE",
-      "jobId": "144807355540"
-    },
     {
       "holderId": "Ambiguous-Interactive/DxMessaging:47256640757:perf-benchmarks:perf-6000.6.0f1-standalone-comparisons",
       "repository": "Ambiguous-Interactive/DxMessaging",
@@ -46,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "8edb618a-e919-4c1e-b220-8d4d5e80aa6c",
+      "holderId": "Ambiguous-Interactive/DxAudio:47263145290:webgl-build:6000.5.2f1-webgl",
+      "repository": "Ambiguous-Interactive/DxAudio",
+      "workflow": "WebGL Build",
+      "job": "webgl-build",
+      "runId": "47263145290",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/DxAudio/actions/runs/47263145290",
+      "runnerId": "DAD-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-04T04:16:45.399Z",
+      "availableAt": "2026-12-04T04:16:46.399Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-04T04:15:03.787Z"
+  "updatedAt": "2026-12-04T04:16:45.399Z"
 }
