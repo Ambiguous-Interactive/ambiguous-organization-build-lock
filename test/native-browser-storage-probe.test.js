@@ -320,7 +320,9 @@ if project.name == "Readable" and layout == "unity":
     prefs = prefs.with_name("unity." + prefs.name.partition(".")[2])
 if method == "Seed":
     prefs.parent.mkdir(parents=True, exist_ok=True)
+    assert os.environ["WUH_BROWSER_STORAGE_PRODUCT"] == "Denied"
     prefs.write_bytes(b"persisted")
+    (project / "seeded-inode").write_text(str(prefs.stat().st_ino))
     if layout == "both-before-copy":
         prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
 if method == "VerifyAvailable" and project.name == "Restored" and layout == "both-after-restore":
@@ -331,6 +333,7 @@ identity = denied / "denied-inode"
 if method == "VerifyDenied":
     assert project == denied
     assert os.environ["WUH_BROWSER_STORAGE_PRODUCT"] == "Denied"
+    assert prefs.stat().st_ino == int((project.parent / "Readable" / "seeded-inode").read_text())
     assert prefs.stat().st_mode & 0o777 == 0
     identity.write_text(str(prefs.stat().st_ino))
     timestamp.write_text(str(prefs.stat().st_mtime_ns))
@@ -339,7 +342,8 @@ if method == "VerifyDenied":
     log.write_text("BrowserStorage denied control: presentStatus=False, present=False, absentStatus=False, absent=False.")
 else:
     assert prefs.read_bytes() == b"persisted"
-    if os.environ["WUH_BROWSER_STORAGE_PRODUCT"] == "Denied":
+    if method == "VerifyAvailable" and project.name != "Readable":
+        assert os.environ["WUH_BROWSER_STORAGE_PRODUCT"] == "Denied"
         assert project.name == "Restored"
         assert not (project / "Library").exists()
         assert prefs.stat().st_ino == int(identity.read_text())
@@ -405,7 +409,7 @@ test("the macOS fixture compiles once and imports identical Editor-only DLLs in 
   assert.deepEqual(fs.readdirSync(path.join(fixture.workspace, "home/Library/Preferences")), []);
 });
 
-test("the macOS fixture copies and cleans the owned unity-prefixed preference file", {
+test("the macOS fixture denies and restores the Unity-seeded preference file", {
   skip: !canRunSyntheticMac
 }, (t) => {
   const fixture = syntheticMacBundle(t, "assembly", "unity");

@@ -15,6 +15,7 @@ import tempfile
 import traceback
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import BinaryIO
 
@@ -400,11 +401,13 @@ def driver_failure(error: Exception) -> dict:
 
 
 def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
-    readable_product, denied_product = "Readable", "Denied"
-    readable, denied = workspace / readable_product, workspace / denied_product
+    darwin = platform.system() == "Darwin"
+    denied_product = "Denied"
+    readable_product = denied_product if darwin else "Readable"
+    readable, denied = workspace / "Readable", workspace / "Denied"
     report = source_receipt()
     assembly = None
-    if platform.system() == "Darwin":
+    if darwin:
         report["stage"] = "compile"
         report["compile"] = {}
         assembly = compile_macos_probe(editor, workspace, report["compile"])
@@ -414,7 +417,7 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
     create_project(denied, company, denied_product, assembly)
     readable_files = preference_files(company, readable_product)
     denied_files = preference_files(company, denied_product)
-    owned_files = readable_files + denied_files
+    owned_files = readable_files if darwin else readable_files + denied_files
     if any(os.path.lexists(file) for file in owned_files):
         raise RuntimeError("The generated fixture already owns preference files.")
     try:
@@ -432,10 +435,10 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
         index = present[0]
         source, copied = readable_files[index], denied_files[index]
         alternate_files = tuple(file for file in owned_files if file not in (source, copied))
-        if any(os.path.lexists(file) for file in denied_files):
+        if not darwin and any(os.path.lexists(file) for file in denied_files):
             report["preferenceCopy"] = "ambiguous"
             raise RuntimeError("The denied preference domain must be absent before copying.")
-        if platform.system() == "Darwin":
+        if darwin:
             report["preferenceLayout"] = DARWIN_PREFERENCE_PREFIXES[index]
         maximum = 4 * 1024 * 1024
         with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as seeded:
@@ -448,10 +451,16 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
                 report["preferenceCopy"] = "invalid-size"
                 raise RuntimeError("The seeded preference file is outside the fixture bound.")
             report["stage"] = "denied"
-            copied.parent.mkdir(exist_ok=True, parents=True)
-            with copied.open("x+b") as destination:
-                destination.write(original)
-                destination.flush()
+            if darwin:
+                # Exercise the exact domain and file written through PlayerPrefs on this host.
+                preference = nullcontext(seeded)
+            else:
+                copied.parent.mkdir(exist_ok=True, parents=True)
+                preference = copied.open("x+b")
+            with preference as destination:
+                if not darwin:
+                    destination.write(original)
+                    destination.flush()
                 descriptor = destination.fileno()
                 owned = os.fstat(descriptor)
                 try:
@@ -470,7 +479,7 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
                 if not report["restoredBackingBytes"]:
                     raise RuntimeError("The restored preference file changed before the Editor read it.")
                 recovery_project = denied
-                if platform.system() == "Darwin":
+                if darwin:
                     # Keep the same preference domain but avoid the denied project's Library.
                     recovery_project = workspace / "Restored"
                     create_project(recovery_project, company, denied_product, assembly)
@@ -490,7 +499,7 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
                     not os.path.samestat(owned, copied.lstat())
                     or not os.path.samestat(source_stat, source.lstat())
                     or destination.read(maximum + 1) != original
-                    or seeded.read(maximum + 1) != original
+                    or (not darwin and seeded.read(maximum + 1) != original)
                 ):
                     raise RuntimeError("The denial cycle altered the seeded bytes.")
         report["preferencesDigest"] = hashlib.sha256(original).hexdigest()
