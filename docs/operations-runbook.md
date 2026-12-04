@@ -594,9 +594,10 @@ readable miss and verify the original bytes after restoring access. The Linux
 canary tests in two unique preference domains, using a non-default configuration
 directory in its owned container. The macOS canary compiles an Editor-only
 plug-in with the signed Editor's bundled SDK and opens each project under a
-short private temporary path. It accepts one owned preference file with the macOS `com.` or `unity.`
-prefix. It seeds the same domain and file used for denial and recovery. The
-denied and recovery phases each launch from a fresh project path. When startup
+short private temporary path. It accepts the macOS `com.` or `unity.` prefix
+for the owned preference files. macOS uses a cold preference domain to verify that the Editor sees
+storage as unavailable. The original Unity-written file is also denied at the
+filesystem, restored, and read back from a fresh Editor project. When startup
 fails, the probe reports the exit code, compiler codes, and known startup
 markers from the Editor log and console. It removes the temporary files and
 keeps probe output separate from licensing evidence.

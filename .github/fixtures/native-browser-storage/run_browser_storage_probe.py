@@ -12,10 +12,10 @@ import selectors
 import stat
 import subprocess
 import tempfile
-import traceback
 import time
+import traceback
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import BinaryIO
 
@@ -400,11 +400,28 @@ def driver_failure(error: Exception) -> dict:
     return result
 
 
+@contextmanager
+def denied_file_access(descriptor: int, readable_mode: int):
+    os.fchmod(descriptor, 0)
+    try:
+        yield
+    finally:
+        os.fchmod(descriptor, readable_mode)
+
+
+def require_denied_file_read(file: Path) -> None:
+    try:
+        descriptor = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except PermissionError:
+        return
+    os.close(descriptor)
+    raise RuntimeError("The seeded preference file was still readable during denial.")
+
+
 def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
     darwin = platform.system() == "Darwin"
-    denied_product = "Denied"
-    readable_product = denied_product if darwin else "Readable"
-    readable, denied = workspace / "Readable", workspace / "Denied"
+    readable_product, denied_product = "Readable", "Denied"
+    readable, denied = workspace / readable_product, workspace / denied_product
     report = source_receipt()
     assembly = None
     if darwin:
@@ -417,7 +434,7 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
     create_project(denied, company, denied_product, assembly)
     readable_files = preference_files(company, readable_product)
     denied_files = preference_files(company, denied_product)
-    owned_files = readable_files if darwin else readable_files + denied_files
+    owned_files = readable_files + denied_files
     if any(os.path.lexists(file) for file in owned_files):
         raise RuntimeError("The generated fixture already owns preference files.")
     try:
@@ -435,7 +452,7 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
         index = present[0]
         source, copied = readable_files[index], denied_files[index]
         alternate_files = tuple(file for file in owned_files if file not in (source, copied))
-        if not darwin and any(os.path.lexists(file) for file in denied_files):
+        if any(os.path.lexists(file) for file in denied_files):
             report["preferenceCopy"] = "ambiguous"
             raise RuntimeError("The denied preference domain must be absent before copying.")
         if darwin:
@@ -451,43 +468,44 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
                 report["preferenceCopy"] = "invalid-size"
                 raise RuntimeError("The seeded preference file is outside the fixture bound.")
             report["stage"] = "denied"
-            if darwin:
-                # Exercise the exact domain and file written through PlayerPrefs on this host.
-                preference = nullcontext(seeded)
-            else:
-                copied.parent.mkdir(exist_ok=True, parents=True)
-                preference = copied.open("x+b")
-            with preference as destination:
-                if not darwin:
-                    destination.write(original)
-                    destination.flush()
+            copied.parent.mkdir(exist_ok=True, parents=True)
+            with copied.open("x+b") as destination:
+                destination.write(original)
+                destination.flush()
                 descriptor = destination.fileno()
                 owned = os.fstat(descriptor)
-                try:
-                    os.fchmod(descriptor, 0)
+                restored_mode = stat.S_IMODE(source_stat.st_mode)
+                source_denial = denied_file_access(seeded.fileno(), restored_mode) if darwin else nullcontext()
+                with source_denial, denied_file_access(descriptor, restored_mode):
+                    if darwin:
+                        # The seeded domain can answer from its native cache. Check its backing access independently.
+                        require_denied_file_read(source)
+                        report["recoveryPermissionDenied"] = True
                     record_phase(report, "denied", editor, denied, company, denied_product, "VerifyDenied", copied)
                     if any(os.path.lexists(file) for file in alternate_files):
                         report["preferenceCopy"] = "ambiguous"
                         raise RuntimeError("The denied fixture acquired a second preference file.")
-                finally:
-                    os.fchmod(descriptor, stat.S_IMODE(source_stat.st_mode))
                 report["stage"] = "restored"
-                if not os.path.samestat(owned, copied.lstat()):
-                    raise RuntimeError("The owned preference file changed identity.")
+                if not os.path.samestat(owned, copied.lstat()) or not os.path.samestat(source_stat, source.lstat()):
+                    raise RuntimeError("An owned preference file changed identity.")
                 destination.seek(0)
-                report["restoredBackingBytes"] = destination.read(maximum + 1) == original
+                seeded.seek(0)
+                report["restoredBackingBytes"] = (
+                    destination.read(maximum + 1) == original and seeded.read(maximum + 1) == original
+                )
                 if not report["restoredBackingBytes"]:
                     raise RuntimeError("The restored preference file changed before the Editor read it.")
-                recovery_project = denied
                 if darwin:
-                    # Keep the same preference domain but avoid the denied project's Library.
+                    # Unity must reopen the original PlayerPrefs domain after its file becomes readable.
                     recovery_project = workspace / "Restored"
-                    create_project(recovery_project, company, denied_product, assembly)
-                    # Announce the accessibility change to readers that key freshness on modification time.
-                    os.utime(descriptor, ns=(os.fstat(descriptor).st_atime_ns, time.time_ns()))
-                record_phase(
-                    report, "restored", editor, recovery_project, company, denied_product, "VerifyAvailable", copied
-                )
+                    create_project(recovery_project, company, readable_product, assembly)
+                    record_phase(
+                        report, "restored", editor, recovery_project, company, readable_product, "VerifyAvailable", source
+                    )
+                else:
+                    record_phase(
+                        report, "restored", editor, denied, company, denied_product, "VerifyAvailable", copied
+                    )
                 require_readable(report["restored"])
                 report["stage"] = "integrity"
                 if any(os.path.lexists(file) for file in alternate_files):
@@ -499,7 +517,7 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
                     not os.path.samestat(owned, copied.lstat())
                     or not os.path.samestat(source_stat, source.lstat())
                     or destination.read(maximum + 1) != original
-                    or (not darwin and seeded.read(maximum + 1) != original)
+                    or seeded.read(maximum + 1) != original
                 ):
                     raise RuntimeError("The denial cycle altered the seeded bytes.")
         report["preferencesDigest"] = hashlib.sha256(original).hexdigest()

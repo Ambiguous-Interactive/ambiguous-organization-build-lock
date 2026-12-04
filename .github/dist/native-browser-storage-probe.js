@@ -231,7 +231,7 @@ function summarizeDeniedPhase(denied) {
   return distinguishesDenial;
 }
 
-function summarizeBrowserStorageEvidence(evidence) {
+function summarizeBrowserStorageEvidence(evidence, platform) {
   const result = parseBrowserStorageEvidence(evidence);
   if (result?.stage === "complete" && !Object.hasOwn(result, "driverError")) {
     const intact = typeof result.preferencesDigest === "string" &&
@@ -241,11 +241,13 @@ function summarizeBrowserStorageEvidence(evidence) {
       phase.witness[0] === AVAILABLE && Array.isArray(phase.failures) && phase.failures.length === 0
     );
     const distinguishesDenial = summarizeDeniedPhase(result.denied);
-    if (!intact || result.restoredBackingBytes !== true || !readable || distinguishesDenial === null) {
+    const macos = DARWIN_PREFERENCE_LAYOUTS.has(result.preferenceLayout);
+    if (!intact || result.restoredBackingBytes !== true || !readable || distinguishesDenial === null ||
+      (platform === "darwin" && !macos) || (macos && result.recoveryPermissionDenied !== true)) {
       return null;
     }
     const witnessResult = { preferencesDigest: result.preferencesDigest, distinguishesDenial };
-    if (DARWIN_PREFERENCE_LAYOUTS.has(result.preferenceLayout)) {
+    if (macos) {
       witnessResult.preferenceLayout = result.preferenceLayout;
     }
     return witnessResult;

@@ -173,7 +173,7 @@ async function executeMacosBrowserStorageProbe(probe, options, capture, preferen
     if (result.commandCompleted === true && [0, 1].includes(result.exitCode)) {
       evidence = captured;
     }
-    if (!evidence || !summarizeBrowserStorageEvidence(evidence)) {
+    if (!evidence || !summarizeBrowserStorageEvidence(evidence, "darwin")) {
       const status = Number.isSafeInteger(result.exitCode) && -127 <= result.exitCode && result.exitCode <= 255
         ? result.exitCode
         : "unavailable";
@@ -342,7 +342,7 @@ async function runNativeCanary({
     throw new Error(`Unity license canary did not pass. Cleanup reason: ${result.reason}.`);
   }
   if (browserStorageProbe) {
-    const witness = summarizeBrowserStorageEvidence(capture.browserStorageEvidence);
+    const witness = summarizeBrowserStorageEvidence(capture.browserStorageEvidence, platform);
     if (!witness) {
       const stage = diagnoseBrowserStorageEvidence(capture.browserStorageEvidence);
       log(`BrowserStorage Editor baseline incomplete (${stage}).`);
