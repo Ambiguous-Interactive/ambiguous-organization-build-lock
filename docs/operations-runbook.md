@@ -587,12 +587,14 @@ account-wide incident. It cannot establish a successful return. A benign
 shared-seat handoff can qualify for lock release while the native canary
 still requires positive entitlement and serial-return evidence.
 
-For the BrowserStorage Editor baseline, select the optional **browser-storage-probe**
-input. The canary checks out one immutable Unity Helpers source file and verifies
-its digest. The probe uses two unique preference domains for readable and denied
-controls and verifies the original bytes after it restores access. The canary
-reports whether the baseline distinguished denial and records the preference
-digest. Probe output stays separate from licensing evidence.
+For the BrowserStorage Editor checks, select the optional **browser-storage-probe**
+input. The canary checks out two files from the reviewed Unity Helpers commit
+and verifies both source digests. The probe uses two unique preference domains
+for readable and denied controls and verifies the original bytes after it restores
+access. The Linux canary requires the corrected result to distinguish denial.
+The macOS canary reports the observed result. Incomplete runs record a bounded
+Editor exit code and a known startup diagnostic when available. Probe output
+stays separate from licensing evidence.
 
 Keep the run ID, job, runner, exact workflow commit, return digest, and
 release outcome. Confirm the exact holder disappeared, the cooldown is

@@ -19,6 +19,36 @@ EDITOR_VERSION = "6000.5.2f1"
 METHOD = "WallstopStudios.UnityHelpers.Acceptance.BrowserStorageProbe"
 AVAILABLE = "BrowserStorage native available and raw-value checks passed."
 DENIAL = "BrowserStorage denied control:"
+DENIAL_WITNESS = re.compile(
+    r"BrowserStorage denied control: presentStatus=(True|False), present=(True|False), "
+    r"absentStatus=(True|False), absent=(True|False)\."
+)
+LOG_TAIL_LIMIT = 512 * 1024
+LOG_START_LIMIT = 64 * 1024
+STARTUP_DIAGNOSTICS = (
+    ("fixture-domain-mismatch", re.compile(r"The Editor is outside the disposable BrowserStorage preference domain\.")),
+    (
+        "fixture-readable-control-failed",
+        re.compile(
+            r"Seed domain already contains the raw key\.|The raw seed changed\.|The missing-key control is invalid\.|"
+            r"BrowserStorage missed a present raw key\.|BrowserStorage could not distinguish a readable missing key\.|"
+            r"BrowserStorage changed the raw value\."
+        ),
+    ),
+    (
+        "editor-license-unavailable",
+        re.compile(r"No (?:valid )?Unity (?:Editor )?license (?:found|available)|No ULF license found", re.IGNORECASE),
+    ),
+    (
+        "editor-compilation-failed",
+        re.compile(r"\berror CS[0-9]{4}\b|Scripts have compiler errors", re.IGNORECASE),
+    ),
+    (
+        "editor-method-unavailable",
+        re.compile(r"executeMethod[^\r\n]{0,1024}(?:could not be found|not found)", re.IGNORECASE),
+    ),
+    ("editor-batch-aborted", re.compile(r"Aborting batchmode due to failure|Fatal Error!", re.IGNORECASE)),
+)
 FAILURES = (
     "Denied seeded key was reported as available.",
     "Denied missing key was reported as available.",
@@ -27,13 +57,42 @@ FAILURES = (
 )
 
 
+def read_phase_log(logfile: Path) -> tuple[bool, str, str, str | None]:
+    try:
+        with os.fdopen(os.open(logfile, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return False, "", "", "editor-log-unreadable"
+            size = stream.seek(0, os.SEEK_END)
+            start = ""
+            if size > LOG_TAIL_LIMIT:
+                stream.seek(0)
+                start = stream.read(LOG_START_LIMIT).decode("utf-8", errors="replace")
+            stream.seek(max(0, size - LOG_TAIL_LIMIT))
+            tail = stream.read(LOG_TAIL_LIMIT).decode("utf-8", errors="replace")
+            return True, start, tail, None
+    except FileNotFoundError:
+        return False, "", "", None
+    except OSError:
+        return False, "", "", "editor-log-unreadable"
+
+
+def phase_witness(text: str) -> list[str]:
+    witness = []
+    for line in text.splitlines():
+        if line.startswith((AVAILABLE, DENIAL)):
+            witness.append(line if line == AVAILABLE or DENIAL_WITNESS.fullmatch(line) else "Invalid probe witness.")
+            if len(witness) == 2:
+                break
+    return witness
+
+
 def create_project(path: Path, company: str, product: str) -> None:
     assets = path / "Assets" / "Editor"
     settings = path / "ProjectSettings"
     packages = path / "Packages"
     for directory in (assets, settings, packages):
         directory.mkdir(parents=True)
-    for name in ("BrowserStorageProbe.cs", "BrowserStorage.cs"):
+    for name in ("BrowserStorageProbe.cs", "BrowserStorage.cs", "LinuxEditorPlayerPrefs.cs"):
         (assets / name).write_bytes((HERE / name).read_bytes())
     (settings / "ProjectVersion.txt").write_text(f"m_EditorVersion: {EDITOR_VERSION}\n", encoding="utf-8")
     (settings / "ProjectSettings.asset").write_text(
@@ -71,19 +130,42 @@ def phase(editor: Path, project: Path, company: str, product: str, method: str, 
         str(editor), "-batchmode", "-nographics", "-quit", "-projectPath", str(project),
         "-executeMethod", f"{METHOD}.{method}", "-logFile", str(logfile),
     ]
-    completed = subprocess.run(
-        command, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        timeout=150, check=False,
-    )
-    text = ""
-    if logfile.is_file():
-        with logfile.open("rb") as stream:
-            size = stream.seek(0, os.SEEK_END)
-            stream.seek(max(0, size - 524288))
-            text = stream.read(524288).decode("utf-8", errors="replace")
-    witness = [line for line in text.splitlines() if line.startswith((AVAILABLE, DENIAL))]
-    failures = [marker for marker in FAILURES if marker in text]
-    return {"exitCode": completed.returncode, "witness": witness, "failures": failures}
+    exit_code = None
+    diagnostic = None
+    try:
+        completed = subprocess.run(
+            command, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=150, check=False,
+        )
+        exit_code = completed.returncode
+    except subprocess.TimeoutExpired:
+        diagnostic = "editor-timed-out"
+    except OSError:
+        diagnostic = "editor-launch-failed"
+    log_present, start, tail, log_error = read_phase_log(logfile)
+    if diagnostic is None:
+        diagnostic = log_error or next(
+            (code for code, pattern in STARTUP_DIAGNOSTICS if pattern.search(start) or pattern.search(tail)),
+            None,
+        )
+    return {
+        "exitCode": exit_code,
+        "logPresent": log_present,
+        "diagnostic": diagnostic,
+        "witness": phase_witness(tail),
+        "failures": [marker for marker in FAILURES if marker in tail],
+    }
+
+
+def record_phase(
+    report: dict, stage: str, editor: Path, project: Path, company: str, product: str, method: str, prefs: Path,
+) -> None:
+    report["stage"] = stage
+    result = report[stage] = phase(editor, project, company, product, method, prefs)
+    if result["exitCode"] is None:
+        raise RuntimeError("The native Editor did not reach a recorded exit.")
+    if result["diagnostic"] == "editor-log-unreadable":
+        raise RuntimeError("The native Editor log could not be read.")
 
 
 def require_readable(result: dict) -> None:
@@ -118,13 +200,14 @@ def run(editor: Path, workspace: Path, company: str) -> bool:
     copied = preference_file(company, denied_product)
     if os.path.lexists(source) or os.path.lexists(copied):
         raise RuntimeError("The generated fixture already owns preference files.")
-    report = {"packageSource": hashlib.sha256((HERE / "BrowserStorage.cs").read_bytes()).hexdigest()}
+    report = {
+        "packageSource": hashlib.sha256((HERE / "BrowserStorage.cs").read_bytes()).hexdigest(),
+        "linuxSource": hashlib.sha256((HERE / "LinuxEditorPlayerPrefs.cs").read_bytes()).hexdigest(),
+    }
     try:
-        report["stage"] = "seed"
-        report["seed"] = phase(editor, readable, company, readable_product, "Seed", source)
+        record_phase(report, "seed", editor, readable, company, readable_product, "Seed", source)
         require_readable(report["seed"])
-        report["stage"] = "available"
-        report["available"] = phase(editor, readable, company, readable_product, "VerifyAvailable", source)
+        record_phase(report, "available", editor, readable, company, readable_product, "VerifyAvailable", source)
         require_readable(report["available"])
         report["stage"] = "preference-copy"
         maximum = 4 * 1024 * 1024
@@ -144,13 +227,13 @@ def run(editor: Path, workspace: Path, company: str) -> bool:
                 owned = os.fstat(descriptor)
                 try:
                     os.fchmod(descriptor, 0)
-                    report["denied"] = phase(editor, denied, company, denied_product, "VerifyDenied", copied)
+                    record_phase(report, "denied", editor, denied, company, denied_product, "VerifyDenied", copied)
                 finally:
                     os.fchmod(descriptor, stat.S_IMODE(source_stat.st_mode))
                 report["stage"] = "restored"
                 if not os.path.samestat(owned, copied.lstat()):
                     raise RuntimeError("The owned preference file changed identity.")
-                report["restored"] = phase(editor, denied, company, denied_product, "VerifyAvailable", copied)
+                record_phase(report, "restored", editor, denied, company, denied_product, "VerifyAvailable", copied)
                 require_readable(report["restored"])
                 report["stage"] = "integrity"
                 destination.seek(0)
