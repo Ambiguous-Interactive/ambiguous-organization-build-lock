@@ -219,6 +219,17 @@ test("a missing baseline, access witness, or restored control stays inconclusive
   }
 });
 
+test("macOS receipts require denial on the original file as well as the cold domain", () => {
+  const validLinux = receipt("False");
+  const result = { ...validLinux, preferenceLayout: "unity" };
+  assert.equal(summarizeBrowserStorageEvidence(JSON.stringify(validLinux), "darwin"), null);
+  assert.equal(summarizeBrowserStorageEvidence(JSON.stringify(result), "darwin"), null);
+  const validMac = { ...result, recoveryPermissionDenied: true };
+  assert.deepEqual(summarizeBrowserStorageEvidence(JSON.stringify(validMac), "darwin"), {
+    distinguishesDenial: true, preferencesDigest: "b".repeat(64), preferenceLayout: "unity"
+  });
+});
+
 test("contradictory readable or denied controls stay inconclusive", () => {
   const passed = receipt("False");
   const mismatch = receipt("True");
@@ -320,34 +331,31 @@ if project.name == "Readable" and layout == "unity":
     prefs = prefs.with_name("unity." + prefs.name.partition(".")[2])
 if method == "Seed":
     prefs.parent.mkdir(parents=True, exist_ok=True)
-    assert os.environ["WUH_BROWSER_STORAGE_PRODUCT"] == "Denied"
     prefs.write_bytes(b"persisted")
     (project / "seeded-inode").write_text(str(prefs.stat().st_ino))
     if layout == "both-before-copy":
         prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
 if method == "VerifyAvailable" and project.name == "Restored" and layout == "both-after-restore":
     prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
-denied = project.parent / "Denied"
-timestamp = denied / "denied-timestamp"
-identity = denied / "denied-inode"
+prefix, _, filename = prefs.name.partition(".")
+seeded = prefs.with_name(prefix + "." + filename.split(".")[0] + ".Readable.plist")
+seeded_inode = int((project.parent / "Readable" / "seeded-inode").read_text())
 if method == "VerifyDenied":
-    assert project == denied
+    assert project.name == "Denied"
     assert os.environ["WUH_BROWSER_STORAGE_PRODUCT"] == "Denied"
-    assert prefs.stat().st_ino == int((project.parent / "Readable" / "seeded-inode").read_text())
     assert prefs.stat().st_mode & 0o777 == 0
-    identity.write_text(str(prefs.stat().st_ino))
-    timestamp.write_text(str(prefs.stat().st_mtime_ns))
+    assert seeded.stat().st_mode & 0o777 == 0
+    assert seeded.stat().st_ino == seeded_inode
+    assert prefs.stat().st_ino != seeded_inode
     if layout == "both-during-denial":
         prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
     log.write_text("BrowserStorage denied control: presentStatus=False, present=False, absentStatus=False, absent=False.")
 else:
     assert prefs.read_bytes() == b"persisted"
-    if method == "VerifyAvailable" and project.name != "Readable":
-        assert os.environ["WUH_BROWSER_STORAGE_PRODUCT"] == "Denied"
-        assert project.name == "Restored"
+    if project.name == "Restored":
+        assert os.environ["WUH_BROWSER_STORAGE_PRODUCT"] == "Readable"
         assert not (project / "Library").exists()
-        assert prefs.stat().st_ino == int(identity.read_text())
-        assert prefs.stat().st_mtime_ns > int(timestamp.read_text())
+        assert prefs == seeded and prefs.stat().st_ino == seeded_inode
     log.write_text(${JSON.stringify(AVAILABLE)})
 `, { mode: 0o700 });
   const componentDigests = Object.fromEntries([runtime, compiler, standard, core].map((file) => [
@@ -390,7 +398,8 @@ raise SystemExit(0 if complete else 1)
   });
 }
 
-const canRunSyntheticMac = process.platform !== "win32" && fs.existsSync("/usr/bin/python3");
+const canRunSyntheticMac = process.platform !== "win32" && process.getuid?.() !== 0 &&
+  fs.existsSync("/usr/bin/python3");
 
 test("the macOS fixture compiles once and imports identical Editor-only DLLs in all projects", {
   skip: !canRunSyntheticMac
@@ -409,7 +418,7 @@ test("the macOS fixture compiles once and imports identical Editor-only DLLs in 
   assert.deepEqual(fs.readdirSync(path.join(fixture.workspace, "home/Library/Preferences")), []);
 });
 
-test("the macOS fixture denies and restores the Unity-seeded preference file", {
+test("the macOS fixture copies and cleans the owned unity-prefixed preference file", {
   skip: !canRunSyntheticMac
 }, (t) => {
   const fixture = syntheticMacBundle(t, "assembly", "unity");
@@ -420,6 +429,7 @@ test("the macOS fixture denies and restores the Unity-seeded preference file", {
   const report = JSON.parse(result.stdout);
   assert.equal(report.stage, "complete");
   assert.equal(report.preferenceLayout, "unity");
+  assert.equal(report.recoveryPermissionDenied, true);
   assert.equal(report.denied.exitCode, 0);
   assert.equal(report.restored.exitCode, 0);
   assert.deepEqual(fs.readdirSync(path.join(fixture.workspace, "home", "Library", "Preferences")), []);
