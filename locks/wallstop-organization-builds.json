@@ -29,8 +29,12 @@
       "expiresAt": "2026-12-04T07:07:38.616Z",
       "runnerId": "ELI-MACHINE",
       "jobId": "144785528351"
-    },
+    }
+  ],
+  "queue": [],
+  "reservations": [
     {
+      "reservationId": "bd854eaa-9064-498b-a125-5f8aba0a9bd1",
       "holderId": "Ambiguous-Interactive/ambiguous-organization-build-lock:47257182123:macos:default",
       "repository": "Ambiguous-Interactive/ambiguous-organization-build-lock",
       "workflow": "Qualify native Unity license return",
@@ -38,15 +42,13 @@
       "runId": "47257182123",
       "runAttempt": "1",
       "runUrl": "https://github.com/Ambiguous-Interactive/ambiguous-organization-build-lock/actions/runs/47257182123",
-      "queuedAt": "2026-12-04T03:11:15.733Z",
-      "acquiredAt": "2026-12-04T03:11:37.591Z",
-      "expiresAt": "2026-12-04T03:56:37.591Z",
       "runnerId": "mac-mini",
-      "jobId": "144787380922"
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-04T03:12:30.313Z",
+      "availableAt": "2026-12-04T03:12:31.313Z"
     }
   ],
-  "queue": [],
-  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-12-04T03:11:37.591Z"
+  "updatedAt": "2026-12-04T03:12:30.313Z"
 }
