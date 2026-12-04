@@ -6,8 +6,9 @@ const path = require("node:path");
 const { TextDecoder } = require("node:util");
 
 const MAX_FIXTURE_BYTES = 32 * 1024;
-const SOURCE_DIGEST = "2904c752cd8c60bf28eeb0a0b8bf322efd777c6047a0ff00e8924feff6c9b72a";
+const SOURCE_DIGEST = "25f03e7f6589cab52e787e0f7e7aebed2c7bf904350ea1156f16f584c99e716d";
 const LINUX_SOURCE_DIGEST = "7e721f1e7fc3a7cd28874705a8a601af9b3146daefdc7033d839050505b2a844";
+const MAC_SOURCE_DIGEST = "00a092d29007ee75ad6c486cf92847e08e0367f7938de1c5339030ad66d227c3";
 const FIXTURE = path.join(__dirname, "..", "fixtures", "native-browser-storage");
 const AVAILABLE = "BrowserStorage native available and raw-value checks passed.";
 const SEEDED_FAILURE = "Denied seeded key was reported as available.";
@@ -109,6 +110,7 @@ function loadBrowserStorageProbe(env) {
   return {
     source: readPinnedSource(directory, "BrowserStorage.cs", SOURCE_DIGEST),
     linuxSource: readPinnedSource(directory, "LinuxEditorPlayerPrefs.cs", LINUX_SOURCE_DIGEST),
+    macSource: readPinnedSource(directory, "MacEditorPlayerPrefs.cs", MAC_SOURCE_DIGEST),
     driver: readFixture(path.join(FIXTURE, "run_browser_storage_probe.py")),
     managed: readFixture(path.join(FIXTURE, "BrowserStorageProbe.cs"))
   };
@@ -121,7 +123,7 @@ function parseBrowserStorageEvidence(evidence) {
     }
     const result = JSON.parse(evidence);
     return result?.packageSource === SOURCE_DIGEST && result.linuxSource === LINUX_SOURCE_DIGEST &&
-      PROBE_STAGES.has(result.stage) ? result : null;
+      result.macSource === MAC_SOURCE_DIGEST && PROBE_STAGES.has(result.stage) ? result : null;
   } catch {
     return null;
   }

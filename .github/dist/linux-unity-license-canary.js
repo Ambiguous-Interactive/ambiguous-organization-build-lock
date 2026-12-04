@@ -375,10 +375,11 @@ function browserStorageInputs(probe) {
     ["run_browser_storage_probe.py", probe?.driver],
     ["BrowserStorageProbe.cs", probe?.managed],
     ["BrowserStorage.cs", probe?.source],
-    ["LinuxEditorPlayerPrefs.cs", probe?.linuxSource]
+    ["LinuxEditorPlayerPrefs.cs", probe?.linuxSource],
+    ["MacEditorPlayerPrefs.cs", probe?.macSource]
   ].map(([name, bytes]) => {
     if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > PROBE_FILE_BYTES) {
-      throw new Error("Linux BrowserStorage probe requires four bounded source files.");
+      throw new Error("Linux BrowserStorage probe requires five bounded source files.");
     }
     return { path: `${PROBE_DIRECTORY}/${name}`, bytes: Buffer.from(bytes) };
   });

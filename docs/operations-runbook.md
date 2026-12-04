@@ -588,15 +588,16 @@ shared-seat handoff can qualify for lock release while the native canary
 still requires positive entitlement and serial-return evidence.
 
 For the BrowserStorage Editor checks, select the optional **browser-storage-probe**
-input. The canary checks out two files from the reviewed Unity Helpers commit
-and verifies both source digests. The probe uses two unique preference domains
-for readable and denied controls and verifies the original bytes after it restores
-access. The Linux canary sets a non-default configuration directory in the
-owned container and requires the corrected result to distinguish denial.
-The macOS canary compiles an Editor-only plug-in with the signed Editor's
-bundled SDK. It opens the disposable projects under a short private temporary
+input. The canary verifies all three source digests from the reviewed Unity
+Helpers commit. The probe uses two unique preference domains for readable and
+denied controls and verifies the original bytes after it restores access. Both
+canaries require BrowserStorage to distinguish denial from a readable miss.
+The Linux canary sets a non-default configuration directory in its owned
+container. The macOS canary compiles an Editor-only plug-in with the signed
+Editor's bundled SDK and opens each project under a short private temporary
 path. It accepts one owned preference file with the macOS `com.` or `unity.`
-prefix and checks denial and recovery in the layout the Editor used. When
+prefix. It tests recovery from a fresh project path using the same denied
+preference domain and file. When
 startup fails, the probe reports the exit code, compiler codes, and
 known startup markers from the Editor log and console. It removes the temporary
 files and keeps probe output separate from licensing evidence.

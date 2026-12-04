@@ -1,4 +1,4 @@
-"""Stage two owned Editor projects and compare readable and denied PlayerPrefs."""
+"""Compare available, denied, and restored PlayerPrefs in owned Editor projects."""
 
 from __future__ import annotations
 
@@ -21,7 +21,9 @@ from typing import BinaryIO
 HERE = Path(__file__).resolve().parent
 EDITOR_VERSION = "6000.5.2f1"
 DARWIN_PREFERENCE_PREFIXES = ("com", "unity")
-PROBE_SOURCES = ("BrowserStorageProbe.cs", "BrowserStorage.cs", "LinuxEditorPlayerPrefs.cs")
+PROBE_SOURCES = (
+    "BrowserStorageProbe.cs", "BrowserStorage.cs", "LinuxEditorPlayerPrefs.cs", "MacEditorPlayerPrefs.cs",
+)
 PROBE_ASSEMBLY = "BrowserStorageProbe.dll"
 MAX_PROBE_ASSEMBLY_BYTES = 256 * 1024
 MAX_COMPILER_COMPONENT_BYTES = 32 * 1024 * 1024
@@ -380,6 +382,7 @@ def source_receipt() -> dict:
     return {
         "packageSource": hashlib.sha256((HERE / "BrowserStorage.cs").read_bytes()).hexdigest(),
         "linuxSource": hashlib.sha256((HERE / "LinuxEditorPlayerPrefs.cs").read_bytes()).hexdigest(),
+        "macSource": hashlib.sha256((HERE / "MacEditorPlayerPrefs.cs").read_bytes()).hexdigest(),
     }
 
 
@@ -466,10 +469,16 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
                 report["restoredBackingBytes"] = destination.read(maximum + 1) == original
                 if not report["restoredBackingBytes"]:
                     raise RuntimeError("The restored preference file changed before the Editor read it.")
+                recovery_project = denied
                 if platform.system() == "Darwin":
+                    # Keep the same preference domain but avoid the denied project's Library.
+                    recovery_project = workspace / "Restored"
+                    create_project(recovery_project, company, denied_product, assembly)
                     # Announce the accessibility change to readers that key freshness on modification time.
                     os.utime(descriptor, ns=(os.fstat(descriptor).st_atime_ns, time.time_ns()))
-                record_phase(report, "restored", editor, denied, company, denied_product, "VerifyAvailable", copied)
+                record_phase(
+                    report, "restored", editor, recovery_project, company, denied_product, "VerifyAvailable", copied
+                )
                 require_readable(report["restored"])
                 report["stage"] = "integrity"
                 if any(os.path.lexists(file) for file in alternate_files):

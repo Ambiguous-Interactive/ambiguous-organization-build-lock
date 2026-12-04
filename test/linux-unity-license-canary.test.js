@@ -24,7 +24,8 @@ const BROWSER_PROBE = {
   driver: Buffer.from("# Synthetic driver\n"),
   managed: Buffer.from("// Synthetic managed runner\n"),
   source: Buffer.from("// Synthetic storage source ¥\n"),
-  linuxSource: Buffer.from("// Synthetic Linux preference source\n")
+  linuxSource: Buffer.from("// Synthetic Linux preference source\n"),
+  macSource: Buffer.from("// Synthetic macOS preference source\n")
 };
 const BROWSER_RECEIPT = '{"packageSource":"synthetic","seed":{"exitCode":0}}';
 const ENV = {
@@ -329,7 +330,8 @@ test("BrowserStorage probe uses exact staged bytes and a separate receipt in the
     [CID, "/tmp/browser-storage-probe/run_browser_storage_probe.py", BROWSER_PROBE.driver.toString()],
     [CID, "/tmp/browser-storage-probe/BrowserStorageProbe.cs", BROWSER_PROBE.managed.toString()],
     [CID, "/tmp/browser-storage-probe/BrowserStorage.cs", BROWSER_PROBE.source.toString()],
-    [CID, "/tmp/browser-storage-probe/LinuxEditorPlayerPrefs.cs", BROWSER_PROBE.linuxSource.toString()]
+    [CID, "/tmp/browser-storage-probe/LinuxEditorPlayerPrefs.cs", BROWSER_PROBE.linuxSource.toString()],
+    [CID, "/tmp/browser-storage-probe/MacEditorPlayerPrefs.cs", BROWSER_PROBE.macSource.toString()]
   ]);
   const [paid] = paidCalls(fixture);
   assert.equal(paid.command[8], "probe");
@@ -473,8 +475,8 @@ raise SystemExit(17)
 test("Linux BrowserStorage rejects missing or unbounded inputs before Docker mutations", async () => {
   const fixture = dockerFixture();
   await assert.rejects(runBrowserProbe(fixture, { ...BROWSER_PROBE, source: Buffer.alloc(512 * 1024 + 1) }),
-    /four bounded source files/);
+    /five bounded source files/);
   await assert.rejects(runBrowserProbe(fixture, { ...BROWSER_PROBE, linuxSource: undefined }),
-    /four bounded source files/);
+    /five bounded source files/);
   assert.equal(fixture.calls.length, 0);
 });
