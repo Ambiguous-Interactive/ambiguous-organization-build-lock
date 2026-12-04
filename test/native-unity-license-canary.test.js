@@ -290,6 +290,7 @@ test("macOS removes owned probe preferences after an interrupted controller befo
         fs.mkdirSync(path.join(scratch, "retained-project"));
         fs.writeFileSync(path.join(preferenceRoot, `com.${company}.Readable.plist`), "readable");
         fs.writeFileSync(path.join(preferenceRoot, `com.${company}.Denied.plist`), "denied", { mode: 0 });
+        fs.writeFileSync(path.join(preferenceRoot, `unity.${company}.Denied.plist`), "other layout", { mode: 0 });
         return { ...proof("ignored raw text"), commandCompleted: false, terminatedBySignal: true };
       }
       assert.ok(argumentsList.includes("-returnlicense"));
