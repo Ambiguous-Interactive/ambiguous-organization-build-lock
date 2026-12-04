@@ -20,6 +20,7 @@ from typing import BinaryIO
 
 HERE = Path(__file__).resolve().parent
 EDITOR_VERSION = "6000.5.2f1"
+DARWIN_PREFERENCE_PREFIXES = ("com", "unity")
 PROBE_SOURCES = ("BrowserStorageProbe.cs", "BrowserStorage.cs", "LinuxEditorPlayerPrefs.cs")
 PROBE_ASSEMBLY = "BrowserStorageProbe.dll"
 MAX_PROBE_ASSEMBLY_BYTES = 256 * 1024
@@ -240,15 +241,16 @@ def create_project(path: Path, company: str, product: str, assembly: bytes | Non
     (packages / "manifest.json").write_text('{"dependencies":{}}\n', encoding="utf-8")
 
 
-def preference_file(company: str, product: str) -> Path:
+def preference_files(company: str, product: str) -> tuple[Path, ...]:
     if platform.system() == "Darwin":
-        return Path.home() / "Library" / "Preferences" / f"com.{company}.{product}.plist"
+        directory = Path.home() / "Library" / "Preferences"
+        return tuple(directory / f"{prefix}.{company}.{product}.plist" for prefix in DARWIN_PREFERENCE_PREFIXES)
     if platform.system() != "Linux":
         raise RuntimeError("The probe requires macOS or Linux.")
     config = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
     if not config.is_absolute():
         raise RuntimeError("The Linux preferences directory must be absolute.")
-    return config / "unity3d" / company / product / "prefs"
+    return (config / "unity3d" / company / product / "prefs",)
 
 
 def run_editor(
@@ -349,14 +351,15 @@ def require_readable(result: dict) -> None:
         raise RuntimeError("The fresh Editor did not verify the readable raw-key control.")
 
 
-def remove_preference_files(source: Path, copied: Path) -> bool:
+def remove_preference_files(files: tuple[Path, ...]) -> bool:
     removed = True
-    for file in (source, copied):
+    for file in files:
         try:
             file.unlink(missing_ok=True)
         except OSError:
             removed = False
     if platform.system() == "Linux":
+        source, copied = files
         for parent in (source.parent, copied.parent, source.parent.parent):
             try:
                 parent.rmdir()
@@ -400,23 +403,40 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
             return False, report
     create_project(readable, company, readable_product, assembly)
     create_project(denied, company, denied_product, assembly)
-    source = preference_file(company, readable_product)
-    copied = preference_file(company, denied_product)
-    if os.path.lexists(source) or os.path.lexists(copied):
+    readable_files = preference_files(company, readable_product)
+    denied_files = preference_files(company, denied_product)
+    owned_files = readable_files + denied_files
+    if any(os.path.lexists(file) for file in owned_files):
         raise RuntimeError("The generated fixture already owns preference files.")
     try:
-        record_phase(report, "seed", editor, readable, company, readable_product, "Seed", source)
+        record_phase(report, "seed", editor, readable, company, readable_product, "Seed", readable_files[0])
         require_readable(report["seed"])
-        record_phase(report, "available", editor, readable, company, readable_product, "VerifyAvailable", source)
+        record_phase(
+            report, "available", editor, readable, company, readable_product, "VerifyAvailable", readable_files[0]
+        )
         require_readable(report["available"])
         report["stage"] = "preference-copy"
+        present = [index for index, file in enumerate(readable_files) if os.path.lexists(file)]
+        if len(present) != 1:
+            report["preferenceCopy"] = "ambiguous" if present else "missing"
+            raise RuntimeError("The Editor must produce exactly one owned preference file.")
+        index = present[0]
+        source, copied = readable_files[index], denied_files[index]
+        alternate_files = tuple(file for file in owned_files if file not in (source, copied))
+        if any(os.path.lexists(file) for file in denied_files):
+            report["preferenceCopy"] = "ambiguous"
+            raise RuntimeError("The denied preference domain must be absent before copying.")
+        if platform.system() == "Darwin":
+            report["preferenceLayout"] = DARWIN_PREFERENCE_PREFIXES[index]
         maximum = 4 * 1024 * 1024
         with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as seeded:
             source_stat = os.fstat(seeded.fileno())
             if not stat.S_ISREG(source_stat.st_mode) or source_stat.st_nlink != 1:
+                report["preferenceCopy"] = "invalid-file"
                 raise RuntimeError("The seeded native preference file was not a regular owned file.")
             original = seeded.read(maximum + 1)
             if not original or len(original) > maximum:
+                report["preferenceCopy"] = "invalid-size"
                 raise RuntimeError("The seeded preference file is outside the fixture bound.")
             report["stage"] = "denied"
             copied.parent.mkdir(exist_ok=True, parents=True)
@@ -428,6 +448,9 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
                 try:
                     os.fchmod(descriptor, 0)
                     record_phase(report, "denied", editor, denied, company, denied_product, "VerifyDenied", copied)
+                    if any(os.path.lexists(file) for file in alternate_files):
+                        report["preferenceCopy"] = "ambiguous"
+                        raise RuntimeError("The denied fixture acquired a second preference file.")
                 finally:
                     os.fchmod(descriptor, stat.S_IMODE(source_stat.st_mode))
                 report["stage"] = "restored"
@@ -436,6 +459,9 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
                 record_phase(report, "restored", editor, denied, company, denied_product, "VerifyAvailable", copied)
                 require_readable(report["restored"])
                 report["stage"] = "integrity"
+                if any(os.path.lexists(file) for file in alternate_files):
+                    report["preferenceCopy"] = "ambiguous"
+                    raise RuntimeError("The fixture acquired a second preference file.")
                 destination.seek(0)
                 seeded.seek(0)
                 if (
@@ -447,13 +473,15 @@ def run(editor: Path, workspace: Path, company: str) -> tuple[bool, dict]:
                     raise RuntimeError("The denial cycle altered the seeded bytes.")
         report["preferencesDigest"] = hashlib.sha256(original).hexdigest()
         report["stage"] = "complete"
-    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+    except OSError as error:
+        report["driverError"] = driver_failure(error)
+    except (RuntimeError, subprocess.TimeoutExpired):
         # The receipt identifies the failed control without exposing Editor logs or paths.
         pass
     except Exception as error:
         report["driverError"] = driver_failure(error)
     finally:
-        if not remove_preference_files(source, copied):
+        if not remove_preference_files(owned_files):
             report["stage"] = "cleanup"
     complete = report["stage"] == "complete" and "driverError" not in report and (
         report["denied"]["exitCode"] in (0, 1) and bool(report["denied"]["witness"])

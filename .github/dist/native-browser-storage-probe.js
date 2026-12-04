@@ -19,6 +19,8 @@ const DENIED_FAILURES = new Map([
 const PROBE_STAGES = new Set([
   "driver", "compile", "seed", "available", "preference-copy", "denied", "restored", "integrity", "cleanup", "complete"
 ]);
+const DARWIN_PREFERENCE_LAYOUTS = new Set(["com", "unity"]);
+const PREFERENCE_COPY_FAILURES = new Set(["missing", "ambiguous", "invalid-file", "invalid-size"]);
 const DRIVER_ERRORS = new Set([
   "OSError", "ValueError", "RuntimeError", "TypeError", "AttributeError", "KeyError", "AssertionError", "Exception"
 ]);
@@ -156,6 +158,12 @@ function diagnoseBrowserStorageEvidence(evidence) {
   }
   const failure = result.denied?.failures?.[0];
   const details = [DENIED_FAILURES.get(failure) || result.stage];
+  if (PREFERENCE_COPY_FAILURES.has(result.preferenceCopy)) {
+    details.push(`preference-copy=${result.preferenceCopy}`);
+  }
+  if (DARWIN_PREFERENCE_LAYOUTS.has(result.preferenceLayout)) {
+    details.push(`preference-layout=${result.preferenceLayout}`);
+  }
   const phase = result.stage === "complete" ? result.denied :
     (EDITOR_PHASES.has(result.stage) ? result[result.stage] : undefined);
   if (EDITOR_DIAGNOSTICS.has(phase?.diagnostic)) {
@@ -205,7 +213,11 @@ function summarizeBrowserStorageEvidence(evidence) {
     ) {
       return null;
     }
-    return { preferencesDigest: result.preferencesDigest, distinguishesDenial };
+    const witnessResult = { preferencesDigest: result.preferencesDigest, distinguishesDenial };
+    if (DARWIN_PREFERENCE_LAYOUTS.has(result.preferenceLayout)) {
+      witnessResult.preferenceLayout = result.preferenceLayout;
+    }
+    return witnessResult;
   }
   return null;
 }

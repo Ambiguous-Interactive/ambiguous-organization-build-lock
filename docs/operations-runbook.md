@@ -595,7 +595,9 @@ access. The Linux canary sets a non-default configuration directory in the
 owned container and requires the corrected result to distinguish denial.
 The macOS canary compiles an Editor-only plug-in with the signed Editor's
 bundled SDK. It opens the disposable projects under a short private temporary
-path. When startup fails, the probe reports the exit code, compiler codes, and
+path. It accepts one owned preference file with the macOS `com.` or `unity.`
+prefix and checks denial and recovery in the layout the Editor used. When
+startup fails, the probe reports the exit code, compiler codes, and
 known startup markers from the Editor log and console. It removes the temporary
 files and keeps probe output separate from licensing evidence.
 

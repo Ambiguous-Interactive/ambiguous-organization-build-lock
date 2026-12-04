@@ -127,8 +127,8 @@ function removeOwnedPreferenceFile(file) {
 
 async function executeMacosBrowserStorageProbe(probe, options, capture, preferenceRoot, probeTemp) {
   const company = "WuhBrowserStorage1134" + crypto.randomBytes(16).toString("hex");
-  const files = ["Readable", "Denied"].map((product) =>
-    path.join(preferenceRoot, `com.${company}.${product}.plist`)
+  const files = ["com", "unity"].flatMap((prefix) =>
+    ["Readable", "Denied"].map((product) => path.join(preferenceRoot, `${prefix}.${company}.${product}.plist`))
   );
   for (const file of files) {
     try {
@@ -348,7 +348,8 @@ async function runNativeCanary({
       throw new Error("The native Editor did not provide a complete BrowserStorage witness.");
     }
     const behavior = witness.distinguishesDenial ? "distinguished" : "reported-available";
-    log(`BrowserStorage Editor baseline: denied=${behavior} restored=true preferences-digest=${witness.preferencesDigest}`);
+    const layout = witness.preferenceLayout ? ` preference-layout=${witness.preferenceLayout}` : "";
+    log(`BrowserStorage Editor baseline: denied=${behavior} restored=true preferences-digest=${witness.preferencesDigest}${layout}`);
     if (platform === "linux" && !witness.distinguishesDenial) {
       throw new Error("Linux BrowserStorage reported an available store during verified denial.");
     }

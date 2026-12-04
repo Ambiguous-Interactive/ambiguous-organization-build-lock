@@ -60,6 +60,9 @@ test("incomplete controls report only a known stage or finite diagnostic", () =>
   const missing = JSON.stringify({ ...initial, stage: "preference-copy" });
   assert.equal(summarizeBrowserStorageEvidence(missing), null);
   assert.equal(diagnoseBrowserStorageEvidence(missing), "preference-copy");
+  assert.equal(diagnoseBrowserStorageEvidence(JSON.stringify({
+    ...initial, stage: "preference-copy", preferenceCopy: "missing"
+  })), "preference-copy preference-copy=missing");
   const cached = JSON.stringify({
     ...initial,
     denied: {
@@ -230,7 +233,7 @@ function syntheticDriver(t) {
   return { workspace, driver };
 }
 
-function syntheticMacBundle(t, mode = "assembly") {
+function syntheticMacBundle(t, mode = "assembly", preferenceLayout = "com") {
   const { workspace, driver } = syntheticDriver(t);
   const bundle = path.join(workspace, "App Folder/Unity.app/Contents");
   const compiler = path.join(bundle, "Resources/Scripting/DotNetSdk/sdk/8.0.318/Roslyn/bincore/csc.dll");
@@ -281,11 +284,20 @@ with (project.parent / "editor-runs").open("a") as trace:
 prefs = Path(os.environ["WUH_BROWSER_STORAGE_PREFS_PATH"])
 method = sys.argv[sys.argv.index("-executeMethod") + 1].rsplit(".", 1)[-1]
 log = Path(sys.argv[sys.argv.index("-logFile") + 1])
+layout = ${JSON.stringify(preferenceLayout)}
+if project.name == "Readable" and layout == "unity":
+    prefs = prefs.with_name("unity." + prefs.name.partition(".")[2])
 if method == "Seed":
     prefs.parent.mkdir(parents=True, exist_ok=True)
     prefs.write_bytes(b"persisted")
+    if layout == "both-before-copy":
+        prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
+if method == "VerifyAvailable" and project.name == "Denied" and layout == "both-after-restore":
+    prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
 if method == "VerifyDenied":
     assert prefs.stat().st_mode & 0o777 == 0
+    if layout == "both-during-denial":
+        prefs.with_name("unity." + prefs.name.partition(".")[2]).write_bytes(b"ambiguous")
     log.write_text("BrowserStorage denied control: presentStatus=False, present=False, absentStatus=False, absent=False.")
 else:
     assert prefs.read_bytes() == b"persisted"
@@ -349,6 +361,41 @@ test("the macOS fixture compiles once and imports identical Editor-only DLLs in 
   assert.equal(fs.readFileSync(path.join(owned, "editor-runs"), "utf8"), "executed\n".repeat(4));
   assert.deepEqual(fs.readdirSync(path.join(fixture.workspace, "home/Library/Preferences")), []);
 });
+
+test("the macOS fixture copies and cleans the owned unity-prefixed preference file", {
+  skip: !canRunSyntheticMac
+}, (t) => {
+  const fixture = syntheticMacBundle(t, "assembly", "unity");
+  const result = runSyntheticMacDriver(fixture);
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.stderr, "");
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.stage, "complete");
+  assert.equal(report.preferenceLayout, "unity");
+  assert.equal(report.denied.exitCode, 0);
+  assert.equal(report.restored.exitCode, 0);
+  assert.deepEqual(fs.readdirSync(path.join(fixture.workspace, "home", "Library", "Preferences")), []);
+});
+
+for (const [layout, stage] of [
+  ["both-before-copy", "preference-copy"],
+  ["both-during-denial", "denied"],
+  ["both-after-restore", "integrity"]
+]) {
+  test(`the macOS fixture rejects competing owned preference layouts at ${stage}`, {
+    skip: !canRunSyntheticMac
+  }, (t) => {
+    const fixture = syntheticMacBundle(t, "assembly", layout);
+    const result = runSyntheticMacDriver(fixture);
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.stage, stage);
+    assert.equal(report.preferenceCopy, "ambiguous");
+    assert.deepEqual(fs.readdirSync(path.join(fixture.workspace, "home", "Library", "Preferences")), []);
+  });
+}
 
 for (const [mode, diagnostic, exitCode] of [
   ["failing", "compiler-failed", 17],
