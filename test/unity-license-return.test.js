@@ -24,6 +24,7 @@ const {
   systemPowerShell,
   terminateProcess,
   UNITY_DARWIN_TEAM_IDS,
+  verifyDarwinUnityBundle,
   verifyUnityEditor,
   workflowCommandData
 } = require("../.github/dist/return-unity-license.js");
@@ -587,6 +588,51 @@ test("darwin verification runs absolute codesign against the designated requirem
   );
   assert.match(calls[0].argumentsList.join(" "), /=anchor apple generic and /);
   assert.match(calls[0].argumentsList.join(" "), /subject\.OU\] = "ABCDE12345"/);
+});
+
+function bundleSignatureFixture(t, exitCodes) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "unity-app-signature-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const bundle = path.join(root, "Unity.app");
+  const executable = path.join(bundle, "Contents/MacOS/Unity");
+  fs.mkdirSync(path.dirname(executable), { recursive: true });
+  fs.writeFileSync(executable, "synthetic");
+  const calls = [];
+  const spawnImpl = (command, args, options) => {
+    calls.push({ command, args, options });
+    const verifier = new EventEmitter();
+    const exitCode = exitCodes.shift();
+    process.nextTick(() => verifier.emit("close", exitCode));
+    return verifier;
+  };
+  return { bundle, executable, calls, spawnImpl };
+}
+
+test("the macOS probe verifies the full resource seal and applies the Unity requirement only to the app", async (t) => {
+  const item = bundleSignatureFixture(t, [0, 0]);
+  const childEnvironment = { PATH: "/usr/bin:/bin" };
+  await verifyDarwinUnityBundle(item.executable, {
+    spawnImpl: item.spawnImpl, childEnvironment, allowedTeamIDs: new Set(["ABCDE12345"])
+  });
+  assert.deepEqual(item.calls.map(({ command, args }) => [command, args]), [
+    ["/usr/bin/codesign", ["--verify", "--strict", "--deep", "--", item.bundle]],
+    ["/usr/bin/codesign", [
+      "--verify", "--strict", "-R", `=${darwinDesignatedRequirement(UNITY_DARWIN_TEAM_IDS)}`, "--", item.bundle
+    ]]
+  ]);
+  assert.ok(item.calls.every(({ options }) =>
+    options.env === childEnvironment && options.stdio === "ignore" && options.shell === false));
+});
+
+test("the macOS probe refuses either an unsealed bundle or a different publisher", async (t) => {
+  const unsealed = bundleSignatureFixture(t, [1]);
+  await assert.rejects(verifyDarwinUnityBundle(unsealed.executable, { spawnImpl: unsealed.spawnImpl }),
+    /resource seal verification failed/);
+  assert.equal(unsealed.calls.length, 1);
+  const wrongPublisher = bundleSignatureFixture(t, [0, 1]);
+  await assert.rejects(verifyDarwinUnityBundle(wrongPublisher.executable, { spawnImpl: wrongPublisher.spawnImpl }),
+    /signature verification failed/);
+  assert.equal(wrongPublisher.calls.length, 2);
 });
 
 test("a codesign identity mismatch fails the darwin return", async () => {

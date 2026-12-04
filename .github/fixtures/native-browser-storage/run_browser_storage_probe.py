@@ -16,6 +16,29 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 EDITOR_VERSION = "6000.5.2f1"
+PROBE_SOURCES = ("BrowserStorageProbe.cs", "BrowserStorage.cs", "LinuxEditorPlayerPrefs.cs")
+PROBE_ASSEMBLY = "BrowserStorageProbe.dll"
+MAX_PROBE_ASSEMBLY_BYTES = 256 * 1024
+MAX_COMPILER_COMPONENT_BYTES = 32 * 1024 * 1024
+MACOS_COMPILER_COMPONENTS = (
+    (
+        Path("Resources/Scripting/DotNetSdk/dotnet"),
+        "698a80bfec5ed184c75bbf815ed3356faf1a9a993cbf18032728196c5956af75",
+    ),
+    (
+        Path("Resources/Scripting/DotNetSdk/sdk/8.0.318/Roslyn/bincore/csc.dll"),
+        "27d007d0b5a269c9b9549ba0faeafaae5df693114465f4a551207a780689b9a2",
+    ),
+    (
+        Path("Resources/Scripting/DotNetSdk/packs/NETStandard.Library.Ref/2.1.0/ref/netstandard2.1/netstandard.dll"),
+        "79a49049c360a3ff282e747c311fcd567834efde564a96689872564164756e84",
+    ),
+    (
+        Path("Resources/Scripting/Managed/UnityEngine/UnityEngine.CoreModule.dll"),
+        "fcb379abf79be22c021790dfccbbce239276c0ab75911f1a55a3b03580e691d2",
+    ),
+)
+COMPILER_CODES = re.compile(rb"\berror (CS[0-9]{4})\b")
 METHOD = "WallstopStudios.UnityHelpers.Acceptance.BrowserStorageProbe"
 AVAILABLE = "BrowserStorage native available and raw-value checks passed."
 DENIAL = "BrowserStorage denied control:"
@@ -86,14 +109,110 @@ def phase_witness(text: str) -> list[str]:
     return witness
 
 
-def create_project(path: Path, company: str, product: str) -> None:
+class UntrustedCompilerComponent(RuntimeError):
+    pass
+
+
+def read_pinned_component(contents: Path, relative: Path, expected_digest: str) -> Path:
+    target = (contents / relative).resolve(strict=True)
+    if contents not in target.parents:
+        raise UntrustedCompilerComponent("A required compiler component resolves outside the verified Unity bundle.")
+    with os.fdopen(os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or not 0 < metadata.st_size <= MAX_COMPILER_COMPONENT_BYTES:
+            raise UntrustedCompilerComponent("A required compiler component is outside its file limit.")
+        content = stream.read(MAX_COMPILER_COMPONENT_BYTES + 1)
+        if len(content) != metadata.st_size or hashlib.sha256(content).hexdigest() != expected_digest:
+            raise UntrustedCompilerComponent("A required compiler component did not match its reviewed digest.")
+    return target
+
+
+def macos_compiler_components(editor: Path) -> tuple[Path, Path, Path, Path]:
+    contents = editor.parent.parent
+    if (
+        editor.name != "Unity"
+        or editor.parent.name != "MacOS"
+        or contents.name != "Contents"
+        or contents.parent.name != "Unity.app"
+    ):
+        raise RuntimeError("The Unity SDK requires the verified macOS Editor bundle.")
+    contents = contents.resolve(strict=True)
+    # Use only the concrete SDK and references verified on the installed Editor.
+    runtime, compiler, standard, core = (
+        read_pinned_component(contents, relative, digest) for relative, digest in MACOS_COMPILER_COMPONENTS
+    )
+    if not os.access(runtime, os.X_OK):
+        raise RuntimeError("The verified Unity SDK runtime is not executable.")
+    return runtime, compiler, standard, core
+
+
+def compile_macos_probe(editor: Path, workspace: Path, facts: dict) -> bytes | None:
+    facts.update(exitCode=None, codes=[], diagnostic=None)
+    try:
+        runtime, compiler, standard, core = macos_compiler_components(editor)
+    except UntrustedCompilerComponent:
+        facts["diagnostic"] = "compiler-component-untrusted"
+        return None
+    except (OSError, RuntimeError):
+        facts["diagnostic"] = "compiler-unavailable"
+        return None
+    output = workspace / PROBE_ASSEMBLY
+    command = [
+        runtime, compiler, "-nologo", "-noconfig", "-nostdlib", "-target:library", "-langversion:9.0",
+        "-define:UNITY_EDITOR,UNITY_EDITOR_OSX", f"-reference:{standard}", f"-reference:{core}",
+        f"-out:{output}", *(HERE / name for name in PROBE_SOURCES),
+    ]
+    environment = {
+        "HOME": str(Path.home()),
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "TMPDIR": os.environ.get("TMPDIR") or str(workspace),
+        "DOTNET_CLI_HOME": str(workspace),
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+        "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
+    }
+    try:
+        with tempfile.TemporaryFile(dir=workspace) as log:
+            result = subprocess.run(
+                [str(arg) for arg in command], cwd=workspace, env=environment, stdout=log, stderr=subprocess.STDOUT,
+                timeout=25, check=False,
+            )
+            facts["exitCode"] = result.returncode
+            log.seek(0)
+            codes = sorted(set(COMPILER_CODES.findall(log.read(LOG_START_LIMIT))))[:8]
+            facts["codes"] = [code.decode("ascii") for code in codes]
+    except subprocess.TimeoutExpired:
+        facts["diagnostic"] = "compiler-timed-out"
+        return None
+    except OSError:
+        facts["diagnostic"] = "compiler-launch-failed"
+        return None
+    if result.returncode != 0:
+        facts["diagnostic"] = "compiler-failed"
+        return None
+    try:
+        with os.fdopen(os.open(output, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as assembly:
+            metadata = os.fstat(assembly.fileno())
+            if stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+                content = assembly.read(MAX_PROBE_ASSEMBLY_BYTES + 1)
+                if 2 < len(content) <= MAX_PROBE_ASSEMBLY_BYTES and content.startswith(b"MZ"):
+                    return content
+    except OSError:
+        pass
+    facts["diagnostic"] = "compiler-output-invalid"
+    return None
+
+
+def create_project(path: Path, company: str, product: str, assembly: bytes | None = None) -> None:
     assets = path / "Assets" / "Editor"
     settings = path / "ProjectSettings"
     packages = path / "Packages"
     for directory in (assets, settings, packages):
         directory.mkdir(parents=True)
-    for name in ("BrowserStorageProbe.cs", "BrowserStorage.cs", "LinuxEditorPlayerPrefs.cs"):
-        (assets / name).write_bytes((HERE / name).read_bytes())
+    if assembly is None:
+        for name in PROBE_SOURCES:
+            (assets / name).write_bytes((HERE / name).read_bytes())
+    else:
+        (assets / PROBE_ASSEMBLY).write_bytes(assembly)
     (settings / "ProjectVersion.txt").write_text(f"m_EditorVersion: {EDITOR_VERSION}\n", encoding="utf-8")
     (settings / "ProjectSettings.asset").write_text(
         "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!129 &1\nPlayerSettings:\n"
@@ -194,16 +313,24 @@ def remove_preference_files(source: Path, copied: Path) -> bool:
 def run(editor: Path, workspace: Path, company: str) -> bool:
     readable_product, denied_product = "Readable", "Denied"
     readable, denied = workspace / readable_product, workspace / denied_product
-    create_project(readable, company, readable_product)
-    create_project(denied, company, denied_product)
-    source = preference_file(company, readable_product)
-    copied = preference_file(company, denied_product)
-    if os.path.lexists(source) or os.path.lexists(copied):
-        raise RuntimeError("The generated fixture already owns preference files.")
     report = {
         "packageSource": hashlib.sha256((HERE / "BrowserStorage.cs").read_bytes()).hexdigest(),
         "linuxSource": hashlib.sha256((HERE / "LinuxEditorPlayerPrefs.cs").read_bytes()).hexdigest(),
     }
+    assembly = None
+    if platform.system() == "Darwin":
+        report["stage"] = "compile"
+        report["compile"] = {}
+        assembly = compile_macos_probe(editor, workspace, report["compile"])
+        if assembly is None:
+            print(json.dumps(report, ensure_ascii=False))
+            return False
+    create_project(readable, company, readable_product, assembly)
+    create_project(denied, company, denied_product, assembly)
+    source = preference_file(company, readable_product)
+    copied = preference_file(company, denied_product)
+    if os.path.lexists(source) or os.path.lexists(copied):
+        raise RuntimeError("The generated fixture already owns preference files.")
     try:
         record_phase(report, "seed", editor, readable, company, readable_product, "Seed", source)
         require_readable(report["seed"])

@@ -212,6 +212,7 @@ test("one private Linux container owns activation, return, and verified removal"
   const [paid] = paidCalls(fixture);
   assert.equal(paidCalls(fixture).length, 1);
   assert.equal(create.at(-1), "360");
+  assert.ok(create.includes("XDG_CONFIG_HOME=/root/.config"));
   assert.ok(create.includes("/tmp:rw,exec,nosuid,nodev,mode=1777,size=512m"));
   assert.equal(paid.command.length, 8);
   assert.equal(paid.input, `${EMAIL}\n${PASSWORD}\n${SERIAL}\n`);
@@ -322,6 +323,7 @@ test("BrowserStorage probe uses exact staged bytes and a separate receipt in the
   const result = await runBrowserProbe(fixture);
   const create = fixture.calls.find(({ command }) => command[1] === "create");
   assert.ok(create.command.includes("/tmp:rw,exec,nosuid,nodev,mode=1777,size=4g"));
+  assert.ok(create.command.includes("XDG_CONFIG_HOME=/root/.browser-storage-config"));
   const staged = fixture.calls.filter(({ command }) => command[6] === "unity-browser-storage" && command[1] === "-i");
   assert.deepEqual(staged.map(({ command, input }) => [command[2], command.at(-1), input]), [
     [CID, "/tmp/browser-storage-probe/run_browser_storage_probe.py", BROWSER_PROBE.driver.toString()],
@@ -334,6 +336,7 @@ test("BrowserStorage probe uses exact staged bytes and a separate receipt in the
   assert.match(paid.command[9], /os.waitpid\(-1, os.WNOHANG\)/);
   assert.equal(paid.input, `${EMAIL}\n${PASSWORD}\n${SERIAL}\n`);
   const script = paid.command[5];
+  assert.ok(script.includes('"$XDG_CONFIG_HOME/unity3d/Unity"'));
   assert.match(script, /"\$activation" -eq 0.*"\$receipt" -eq 1/);
   assert.match(script, /WUH_NATIVE_EDITOR_LICENSE_ACQUIRED=true.*670s/);
   assert.ok(script.indexOf("run_browser_storage_probe.py") < script.indexOf("-returnlicense"));

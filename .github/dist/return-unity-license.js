@@ -200,20 +200,17 @@ function darwinDesignatedRequirement(teamIDs) {
   ].join(" and ");
 }
 
-async function verifyDarwinUnityEditor(executable, options = {}) {
+async function verifyDarwinSignature(target, checks, description, options) {
   const spawnImpl = options.spawnImpl || spawn;
   const environment = options.environment || {};
   const timeoutMs = options.timeoutMs === undefined
     ? DEFAULT_VERIFY_TIMEOUT_MS
     : options.timeoutMs;
-  const teamIDs = options.allowedTeamIDs || UNITY_DARWIN_TEAM_IDS;
-  const requirement = darwinDesignatedRequirement(teamIDs);
-
   await new Promise((resolve, reject) => {
     let settled = false;
     const verifier = spawnImpl(
       DARWIN_CODESIGN_PATH,
-      ["--verify", "--strict", "-R", `=${requirement}`, "--", executable],
+      ["--verify", "--strict", ...checks, "--", target],
       {
         cwd: "/",
         env: environment,
@@ -227,14 +224,14 @@ async function verifyDarwinUnityEditor(executable, options = {}) {
       }
       settled = true;
       terminateProcess(verifier, "darwin", spawnImpl, environment);
-      reject(new Error("Unity editor signature verification timed out."));
+      reject(new Error(`${description} verification timed out.`));
     }, timeoutMs);
     timeout.unref?.();
     verifier.once("error", () => {
       if (!settled) {
         settled = true;
         clearTimeout(timeout);
-        reject(new Error("Unity editor signature verification could not start."));
+        reject(new Error(`${description} verification could not start.`));
       }
     });
     verifier.once("close", (code) => {
@@ -246,10 +243,38 @@ async function verifyDarwinUnityEditor(executable, options = {}) {
       if (code === 0) {
         resolve();
       } else {
-        reject(new Error("Unity editor signature verification failed."));
+        reject(new Error(`${description} verification failed.`));
       }
     });
   });
+}
+
+async function verifyDarwinUnityEditor(executable, options = {}) {
+  const teamIDs = options.allowedTeamIDs || UNITY_DARWIN_TEAM_IDS;
+  const requirement = darwinDesignatedRequirement(teamIDs);
+  return verifyDarwinSignature(executable, ["-R", `=${requirement}`], "Unity editor signature", options);
+}
+
+async function verifyDarwinUnityBundle(executable, options = {}) {
+  const macos = path.dirname(executable);
+  const contents = path.dirname(macos);
+  const bundle = path.dirname(contents);
+  if (!path.isAbsolute(executable) || path.basename(executable) !== "Unity" ||
+    path.basename(macos) !== "MacOS" || path.basename(contents) !== "Contents" ||
+    path.basename(bundle) !== "Unity.app") {
+    throw new Error("The Editor does not identify the reviewed Unity.app bundle.");
+  }
+  const io = options.io || fs;
+  assertNoReparsePath(executable, io);
+  if (!io.lstatSync(bundle).isDirectory()) {
+    throw new Error("The reviewed Unity.app is not a directory.");
+  }
+  const verifyOptions = {
+    ...options, environment: options.childEnvironment, allowedTeamIDs: UNITY_DARWIN_TEAM_IDS
+  };
+  // The outer publisher requirement is independent of each sealed nested signature.
+  await verifyDarwinSignature(bundle, ["--deep"], "Unity editor bundle resource seal", verifyOptions);
+  await verifyDarwinUnityEditor(bundle, verifyOptions);
 }
 
 async function verifyUnityEditor(executable, options = {}) {
@@ -823,6 +848,7 @@ module.exports = {
   runIdentity,
   systemPowerShell,
   terminateProcess,
+  verifyDarwinUnityBundle,
   verifyDarwinUnityEditor,
   verifyInstalledEditor,
   verifyUnityEditor,

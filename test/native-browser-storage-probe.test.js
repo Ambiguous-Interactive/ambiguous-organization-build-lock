@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -14,7 +15,7 @@ const {
 } = require("../.github/dist/native-browser-storage-probe");
 
 const SOURCE = "2904c752cd8c60bf28eeb0a0b8bf322efd777c6047a0ff00e8924feff6c9b72a";
-const LINUX_SOURCE = "2887a7637067391e21cbf7fb41d95b41dd36020b45ebbb583584475cbdca5dde";
+const LINUX_SOURCE = "7e721f1e7fc3a7cd28874705a8a601af9b3146daefdc7033d839050505b2a844";
 const AVAILABLE = "BrowserStorage native available and raw-value checks passed.";
 
 test("the source pin uses blob line endings and preserves all other source content", () => {
@@ -89,6 +90,25 @@ test("the incomplete summary emits only bounded Editor exit codes, log bits and 
   })), "seed editor-log-present=true");
 });
 
+test("a compiler receipt only reports finite diagnostics and bounded CS codes", () => {
+  const evidence = (compile) => JSON.stringify({
+    packageSource: SOURCE, linuxSource: LINUX_SOURCE, stage: "compile", compile
+  });
+  assert.equal(summarizeBrowserStorageEvidence(evidence({ exitCode: 0, codes: [] })), null);
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({
+    exitCode: 1, diagnostic: "compiler-failed", codes: ["CS0103", "CS0246"]
+  })), "compile diagnostic=compiler-failed compiler-exit=1 compiler-codes=CS0103,CS0246");
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({
+    exitCode: null, diagnostic: "compiler-timed-out", codes: []
+  })), "compile diagnostic=compiler-timed-out compiler-exit=unavailable");
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({
+    exitCode: 256, diagnostic: "raw /private/path", codes: ["CS0103", "::error::raw"]
+  })), "compile");
+  assert.equal(diagnoseBrowserStorageEvidence(evidence({
+    exitCode: "-10", codes: Array(9).fill("CS0246")
+  })), "compile");
+});
+
 test("a missing baseline, access witness, or restored control stays inconclusive", () => {
   const initial = receipt("False");
   for (const result of [
@@ -141,6 +161,154 @@ function syntheticDriver(t) {
   fs.writeFileSync(path.join(workspace, "BrowserStorage.cs"), "synthetic baseline");
   fs.writeFileSync(path.join(workspace, "LinuxEditorPlayerPrefs.cs"), "synthetic linux helper");
   return { workspace, driver };
+}
+
+function syntheticMacBundle(t, mode = "assembly") {
+  const { workspace, driver } = syntheticDriver(t);
+  const bundle = path.join(workspace, "App Folder/Unity.app/Contents");
+  const compiler = path.join(bundle, "Resources/Scripting/DotNetSdk/sdk/8.0.318/Roslyn/bincore/csc.dll");
+  const runtime = path.join(bundle, "Resources/Scripting/DotNetSdk/dotnet");
+  const standard = path.join(bundle, "Resources/Scripting/DotNetSdk/packs/NETStandard.Library.Ref/2.1.0/ref/netstandard2.1/netstandard.dll");
+  const core = path.join(bundle, "Resources/Scripting/Managed/UnityEngine/UnityEngine.CoreModule.dll");
+  const editor = path.join(bundle, "MacOS/Unity");
+  for (const file of [compiler, standard, core]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "synthetic");
+  }
+  fs.mkdirSync(path.dirname(editor), { recursive: true });
+  fs.writeFileSync(runtime, `#!/usr/bin/python3
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+assert Path(args[0]).name == "csc.dll"
+assert "-noconfig" in args and "-nostdlib" in args and "-langversion:9.0" in args
+assert "-target:library" in args and "-define:UNITY_EDITOR,UNITY_EDITOR_OSX" in args
+references = [Path(arg.removeprefix("-reference:")).name for arg in args if arg.startswith("-reference:")]
+assert references == ["netstandard.dll", "UnityEngine.CoreModule.dll"], references
+sources = [Path(arg).name for arg in args if arg.endswith(".cs")]
+assert set(sources) == {"BrowserStorage.cs", "LinuxEditorPlayerPrefs.cs", "BrowserStorageProbe.cs"} and len(sources) == 3
+assert os.environ.get("UNRELATED_ENV") is None
+output = Path(next(arg.removeprefix("-out:") for arg in args if arg.startswith("-out:")))
+assert Path.cwd() == output.parent.resolve()
+with (output.parent / "compiler-runs").open("a") as trace:
+    trace.write("compiled\\n")
+if ${JSON.stringify(mode)} == "failing":
+    for number in range(1, 11):
+        print(f"/private/path.cs: error CS{number:04d}: private compiler detail")
+    raise SystemExit(17)
+output.write_bytes(b"MZ synthetic reviewed fixture" if ${JSON.stringify(mode)} == "assembly" else b"invalid output")
+`, { mode: 0o700 });
+  fs.writeFileSync(editor, `#!/usr/bin/python3
+import os
+from pathlib import Path
+import sys
+
+project = Path(sys.argv[sys.argv.index("-projectPath") + 1])
+assets = project / "Assets" / "Editor"
+assert [file.name for file in assets.iterdir()] == ["BrowserStorageProbe.dll"]
+assert (assets / "BrowserStorageProbe.dll").read_bytes() == b"MZ synthetic reviewed fixture"
+with (project.parent / "editor-runs").open("a") as trace:
+    trace.write("executed\\n")
+prefs = Path(os.environ["WUH_BROWSER_STORAGE_PREFS_PATH"])
+method = sys.argv[sys.argv.index("-executeMethod") + 1].rsplit(".", 1)[-1]
+log = Path(sys.argv[sys.argv.index("-logFile") + 1])
+if method == "Seed":
+    prefs.parent.mkdir(parents=True, exist_ok=True)
+    prefs.write_bytes(b"persisted")
+if method == "VerifyDenied":
+    assert prefs.stat().st_mode & 0o777 == 0
+    log.write_text("BrowserStorage denied control: presentStatus=False, present=False, absentStatus=False, absent=False.")
+else:
+    assert prefs.read_bytes() == b"persisted"
+    log.write_text(${JSON.stringify(AVAILABLE)})
+`, { mode: 0o700 });
+  const componentDigests = Object.fromEntries([runtime, compiler, standard, core].map((file) => [
+    path.relative(bundle, file), crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex")
+  ]));
+  return { workspace, driver, editor, compiler, componentDigests };
+}
+
+function runSyntheticMacDriver({ workspace, driver, editor, componentDigests }) {
+  const code = `
+import importlib.util
+import json
+from pathlib import Path
+import sys
+
+spec = importlib.util.spec_from_file_location("fixture", sys.argv[1])
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+fixture.platform.system = lambda: "Darwin"
+fixture_hashes = json.loads(sys.argv[4])
+fixture.MACOS_COMPILER_COMPONENTS = tuple(
+    (relative, fixture_hashes[relative.as_posix()]) for relative, _ in fixture.MACOS_COMPILER_COMPONENTS
+)
+root = Path(sys.argv[2])
+root.mkdir()
+raise SystemExit(0 if fixture.run(Path(sys.argv[3]), root, "WuhBrowserStorage1134" + "2" * 32) else 1)
+`;
+  return spawnSync("/usr/bin/python3", [
+    "-B", "-c", code, driver, path.join(workspace, "owned"), editor, JSON.stringify(componentDigests)
+  ], {
+    env: {
+      HOME: path.join(workspace, "home"),
+      TMPDIR: workspace,
+      UNRELATED_ENV: "private value"
+    },
+    encoding: "utf8",
+    timeout: 10_000
+  });
+}
+
+const canRunSyntheticMac = process.platform !== "win32" && fs.existsSync("/usr/bin/python3");
+
+test("the macOS fixture compiles once and imports identical Editor-only DLLs in both projects", {
+  skip: !canRunSyntheticMac
+}, (t) => {
+  const fixture = syntheticMacBundle(t);
+  const result = runSyntheticMacDriver(fixture);
+  assert.ifError(result.error);
+  assert.equal(result.stderr, "");
+  assert.equal(result.status, 0, result.stdout);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.stage, "complete");
+  assert.deepEqual(report.compile, { exitCode: 0, codes: [], diagnostic: null });
+  const owned = path.join(fixture.workspace, "owned");
+  assert.equal(fs.readFileSync(path.join(owned, "compiler-runs"), "utf8"), "compiled\n");
+  assert.equal(fs.readFileSync(path.join(owned, "editor-runs"), "utf8"), "executed\n".repeat(4));
+  assert.deepEqual(fs.readdirSync(path.join(fixture.workspace, "home/Library/Preferences")), []);
+});
+
+for (const [mode, diagnostic, exitCode] of [
+  ["failing", "compiler-failed", 17],
+  ["unusable", "compiler-output-invalid", 0],
+  ["escaping", "compiler-component-untrusted", null],
+  ["changed", "compiler-component-untrusted", null]
+]) {
+  test(`the macOS probe skips Editor launch for compiler status ${mode}`, { skip: !canRunSyntheticMac }, (t) => {
+    const fixture = syntheticMacBundle(t, mode);
+    if (mode === "escaping") {
+      const outside = path.join(fixture.workspace, "outside.dll");
+      fs.renameSync(fixture.compiler, outside);
+      fs.symlinkSync(outside, fixture.compiler);
+    } else if (mode === "changed") {
+      fs.writeFileSync(fixture.compiler, "changed after pinning");
+    }
+    const result = runSyntheticMacDriver(fixture);
+    assert.ifError(result.error);
+    assert.equal(result.stderr, "");
+    assert.equal(result.status, 1);
+    assert.doesNotMatch(result.stdout, /private|outside\.dll/);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.stage, "compile");
+    assert.equal(report.compile.diagnostic, diagnostic);
+    assert.equal(report.compile.exitCode, exitCode);
+    assert.deepEqual(report.compile.codes, mode === "failing" ?
+      Array.from({ length: 8 }, (_, index) => `CS000${index + 1}`) : []);
+    assert.equal(fs.existsSync(path.join(fixture.workspace, "owned", "editor-runs")), false);
+  });
 }
 
 for (const { label, source, expected } of [
