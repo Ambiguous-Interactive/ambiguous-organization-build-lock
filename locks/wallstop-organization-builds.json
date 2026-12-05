@@ -2,34 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/unity-helpers:47555807134:unitypackage-smoke:unitypackage-smoke-47555807134",
+    "holderId": "Ambiguous-Interactive/unity-helpers:47555807134:unity-tests:6000.6.0f1",
     "repository": "Ambiguous-Interactive/unity-helpers",
     "workflow": "Unity Tests",
-    "job": "unitypackage-smoke",
+    "job": "unity-tests",
     "runId": "47555807134",
     "runAttempt": "1",
     "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/47555807134",
-    "queuedAt": "2026-12-05T18:48:26.979Z",
-    "acquiredAt": "2026-12-05T18:48:29.583Z",
-    "expiresAt": "2026-12-05T22:48:29.583Z",
-    "runnerId": "ELI-MACHINE",
-    "jobId": "145785752826"
+    "queuedAt": "2026-12-05T18:48:59.730Z",
+    "acquiredAt": "2026-12-05T18:49:02.267Z",
+    "expiresAt": "2026-12-05T22:49:02.267Z",
+    "runnerId": "DAD-MACHINE",
+    "jobId": "145785752777"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/unity-helpers:47555807134:unitypackage-smoke:unitypackage-smoke-47555807134",
-      "repository": "Ambiguous-Interactive/unity-helpers",
-      "workflow": "Unity Tests",
-      "job": "unitypackage-smoke",
-      "runId": "47555807134",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/47555807134",
-      "queuedAt": "2026-12-05T18:48:26.979Z",
-      "acquiredAt": "2026-12-05T18:48:29.583Z",
-      "expiresAt": "2026-12-05T22:48:29.583Z",
-      "runnerId": "ELI-MACHINE",
-      "jobId": "145785752826"
-    },
     {
       "holderId": "Ambiguous-Interactive/unity-helpers:47555807134:unity-tests:6000.6.0f1",
       "repository": "Ambiguous-Interactive/unity-helpers",
@@ -46,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "3d70374b-a68a-44b2-a23e-c743a606d7c7",
+      "holderId": "Ambiguous-Interactive/unity-helpers:47555807134:unitypackage-smoke:unitypackage-smoke-47555807134",
+      "repository": "Ambiguous-Interactive/unity-helpers",
+      "workflow": "Unity Tests",
+      "job": "unitypackage-smoke",
+      "runId": "47555807134",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/47555807134",
+      "runnerId": "ELI-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-05T18:49:33.169Z",
+      "availableAt": "2026-12-05T18:49:34.169Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-05T18:49:02.267Z"
+  "updatedAt": "2026-12-05T18:49:33.170Z"
 }
