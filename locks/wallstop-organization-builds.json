@@ -1,26 +1,38 @@
 {
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
-  "holder": null,
-  "holders": [],
-  "queue": [],
-  "reservations": [
+  "holder": {
+    "holderId": "Ambiguous-Interactive/unity-helpers:47489913755:unity-tests:2022.3.45f1",
+    "repository": "Ambiguous-Interactive/unity-helpers",
+    "workflow": "Unity Compatibility",
+    "job": "unity-tests",
+    "runId": "47489913755",
+    "runAttempt": "1",
+    "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/47489913755",
+    "queuedAt": "2026-12-05T06:53:25.990Z",
+    "acquiredAt": "2026-12-05T06:53:27.535Z",
+    "expiresAt": "2026-12-05T10:53:27.535Z",
+    "runnerId": "DAD-MACHINE",
+    "jobId": "145580180698"
+  },
+  "holders": [
     {
-      "reservationId": "314ed4d2-25c7-43b6-a7b7-215b2e176cbe",
-      "holderId": "Ambiguous-Interactive/unity-helpers:47489913766:unitypackage-smoke:unitypackage-smoke-47489913766",
+      "holderId": "Ambiguous-Interactive/unity-helpers:47489913755:unity-tests:2022.3.45f1",
       "repository": "Ambiguous-Interactive/unity-helpers",
-      "workflow": "Unity Tests",
-      "job": "unitypackage-smoke",
-      "runId": "47489913766",
+      "workflow": "Unity Compatibility",
+      "job": "unity-tests",
+      "runId": "47489913755",
       "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/47489913766",
+      "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/47489913755",
+      "queuedAt": "2026-12-05T06:53:25.990Z",
+      "acquiredAt": "2026-12-05T06:53:27.535Z",
+      "expiresAt": "2026-12-05T10:53:27.535Z",
       "runnerId": "DAD-MACHINE",
-      "state": "cooldown",
-      "reason": "cleanup-confirmed",
-      "createdAt": "2026-12-05T06:52:25.817Z",
-      "availableAt": "2026-12-05T06:52:26.817Z"
+      "jobId": "145580180698"
     }
   ],
+  "queue": [],
+  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-12-05T06:52:25.817Z"
+  "updatedAt": "2026-12-05T06:53:27.535Z"
 }
