@@ -1,26 +1,38 @@
 {
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
-  "holder": null,
-  "holders": [],
-  "queue": [],
-  "reservations": [
+  "holder": {
+    "holderId": "Ambiguous-Interactive/IshoBoy:47719008093:unity-validation:isho-ci",
+    "repository": "Ambiguous-Interactive/IshoBoy",
+    "workflow": "Unity CI Validation",
+    "job": "unity-validation",
+    "runId": "47719008093",
+    "runAttempt": "1",
+    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47719008093",
+    "queuedAt": "2026-12-06T23:55:29.389Z",
+    "acquiredAt": "2026-12-06T23:55:32.152Z",
+    "expiresAt": "2026-12-07T03:55:32.152Z",
+    "runnerId": "DAD-MACHINE",
+    "jobId": "146302084184"
+  },
+  "holders": [
     {
-      "reservationId": "4b082061-0b6e-4b65-9248-50a3796d1bb1",
-      "holderId": "Ambiguous-Interactive/unity-helpers:47713126645:unity-tests:6000.5.2f1",
-      "repository": "Ambiguous-Interactive/unity-helpers",
-      "workflow": "Unity Compatibility",
-      "job": "unity-tests",
-      "runId": "47713126645",
+      "holderId": "Ambiguous-Interactive/IshoBoy:47719008093:unity-validation:isho-ci",
+      "repository": "Ambiguous-Interactive/IshoBoy",
+      "workflow": "Unity CI Validation",
+      "job": "unity-validation",
+      "runId": "47719008093",
       "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/47713126645",
+      "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47719008093",
+      "queuedAt": "2026-12-06T23:55:29.389Z",
+      "acquiredAt": "2026-12-06T23:55:32.152Z",
+      "expiresAt": "2026-12-07T03:55:32.152Z",
       "runnerId": "DAD-MACHINE",
-      "state": "cooldown",
-      "reason": "cleanup-confirmed",
-      "createdAt": "2026-12-06T23:53:52.176Z",
-      "availableAt": "2026-12-06T23:53:53.176Z"
+      "jobId": "146302084184"
     }
   ],
+  "queue": [],
+  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-12-06T23:53:52.176Z"
+  "updatedAt": "2026-12-06T23:55:32.152Z"
 }
