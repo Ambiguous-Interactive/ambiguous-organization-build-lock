@@ -29,8 +29,12 @@
       "expiresAt": "2026-12-06T23:00:11.344Z",
       "runnerId": "DAD-MACHINE",
       "jobId": "146205284073"
-    },
+    }
+  ],
+  "queue": [],
+  "reservations": [
     {
+      "reservationId": "47b70cc3-9164-4711-8e37-dd4b5145b5e0",
       "holderId": "Ambiguous-Interactive/IshoBoy:47689340789:build:isho-playtest",
       "repository": "Ambiguous-Interactive/IshoBoy",
       "workflow": "Playtest Build",
@@ -38,14 +42,13 @@
       "runId": "47689340789",
       "runAttempt": "1",
       "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47689340789",
-      "queuedAt": "2026-12-06T19:06:43.048Z",
-      "acquiredAt": "2026-12-06T19:06:44.433Z",
-      "expiresAt": "2026-12-06T23:06:44.433Z",
-      "runnerId": "ELI-MACHINE"
+      "runnerId": "ELI-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-06T19:08:12.364Z",
+      "availableAt": "2026-12-06T19:08:13.364Z"
     }
   ],
-  "queue": [],
-  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-12-06T19:06:44.434Z"
+  "updatedAt": "2026-12-06T19:08:12.365Z"
 }
