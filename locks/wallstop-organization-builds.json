@@ -2,32 +2,19 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/IshoBoy:47896450030:build:isho-playtest",
+    "holderId": "Ambiguous-Interactive/IshoBoy:47896457043:build:isho-playtest",
     "repository": "Ambiguous-Interactive/IshoBoy",
     "workflow": "Playtest Build",
     "job": "build",
-    "runId": "47896450030",
+    "runId": "47896457043",
     "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47896450030",
-    "queuedAt": "2026-12-07T19:33:43.501Z",
-    "acquiredAt": "2026-12-07T19:33:45.033Z",
-    "expiresAt": "2026-12-07T23:33:45.033Z",
-    "runnerId": "DAD-MACHINE"
+    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47896457043",
+    "queuedAt": "2026-12-07T19:36:40.853Z",
+    "acquiredAt": "2026-12-07T19:36:42.207Z",
+    "expiresAt": "2026-12-07T23:36:42.207Z",
+    "runnerId": "ELI-MACHINE"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/IshoBoy:47896450030:build:isho-playtest",
-      "repository": "Ambiguous-Interactive/IshoBoy",
-      "workflow": "Playtest Build",
-      "job": "build",
-      "runId": "47896450030",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47896450030",
-      "queuedAt": "2026-12-07T19:33:43.501Z",
-      "acquiredAt": "2026-12-07T19:33:45.033Z",
-      "expiresAt": "2026-12-07T23:33:45.033Z",
-      "runnerId": "DAD-MACHINE"
-    },
     {
       "holderId": "Ambiguous-Interactive/IshoBoy:47896457043:build:isho-playtest",
       "repository": "Ambiguous-Interactive/IshoBoy",
@@ -43,7 +30,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "8a7ba763-9650-416e-ae0b-f0f2270f11f1",
+      "holderId": "Ambiguous-Interactive/IshoBoy:47896450030:build:isho-playtest",
+      "repository": "Ambiguous-Interactive/IshoBoy",
+      "workflow": "Playtest Build",
+      "job": "build",
+      "runId": "47896450030",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47896450030",
+      "runnerId": "DAD-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-07T19:37:16.773Z",
+      "availableAt": "2026-12-07T19:37:17.773Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-07T19:36:42.207Z"
+  "updatedAt": "2026-12-07T19:37:16.773Z"
 }
