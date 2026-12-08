@@ -2,34 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/DoxReloaded:47978870123:unity-tests:unity-tests",
-    "repository": "Ambiguous-Interactive/DoxReloaded",
-    "workflow": "Build and Deploy",
-    "job": "unity-tests",
-    "runId": "47978870123",
+    "holderId": "Ambiguous-Interactive/IshoBoy:47981312027:unity-validation:isho-ci",
+    "repository": "Ambiguous-Interactive/IshoBoy",
+    "workflow": "Unity CI Validation",
+    "job": "unity-validation",
+    "runId": "47981312027",
     "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/DoxReloaded/actions/runs/47978870123",
-    "queuedAt": "2026-12-08T03:36:34.216Z",
-    "acquiredAt": "2026-12-08T03:36:36.855Z",
-    "expiresAt": "2026-12-08T07:36:36.855Z",
-    "runnerId": "DAD-MACHINE",
-    "jobId": "147184591997"
+    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47981312027",
+    "queuedAt": "2026-12-08T03:47:07.836Z",
+    "acquiredAt": "2026-12-08T03:47:09.439Z",
+    "expiresAt": "2026-12-08T07:47:09.439Z",
+    "runnerId": "ELI-MACHINE",
+    "jobId": "147191134270"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/DoxReloaded:47978870123:unity-tests:unity-tests",
-      "repository": "Ambiguous-Interactive/DoxReloaded",
-      "workflow": "Build and Deploy",
-      "job": "unity-tests",
-      "runId": "47978870123",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/DoxReloaded/actions/runs/47978870123",
-      "queuedAt": "2026-12-08T03:36:34.216Z",
-      "acquiredAt": "2026-12-08T03:36:36.855Z",
-      "expiresAt": "2026-12-08T07:36:36.855Z",
-      "runnerId": "DAD-MACHINE",
-      "jobId": "147184591997"
-    },
     {
       "holderId": "Ambiguous-Interactive/IshoBoy:47981312027:unity-validation:isho-ci",
       "repository": "Ambiguous-Interactive/IshoBoy",
@@ -46,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "4bd41d51-fb09-4a38-bebf-89a8a4c2a76c",
+      "holderId": "Ambiguous-Interactive/DoxReloaded:47978870123:unity-tests:unity-tests",
+      "repository": "Ambiguous-Interactive/DoxReloaded",
+      "workflow": "Build and Deploy",
+      "job": "unity-tests",
+      "runId": "47978870123",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/DoxReloaded/actions/runs/47978870123",
+      "runnerId": "DAD-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-08T03:50:59.093Z",
+      "availableAt": "2026-12-08T03:51:00.093Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-08T03:47:09.439Z"
+  "updatedAt": "2026-12-08T03:50:59.093Z"
 }
