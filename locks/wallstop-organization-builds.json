@@ -2,34 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/DxMessaging:47976026083:perf-benchmarks:perf-6000.6.0f1-standalone-comparisons",
-    "repository": "Ambiguous-Interactive/DxMessaging",
-    "workflow": "Performance Numbers",
-    "job": "perf-benchmarks",
-    "runId": "47976026083",
-    "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/47976026083",
-    "queuedAt": "2026-12-08T04:35:26.786Z",
-    "acquiredAt": "2026-12-08T04:35:28.413Z",
-    "expiresAt": "2026-12-08T08:35:28.413Z",
-    "runnerId": "ELI-MACHINE",
-    "jobId": "147173534196"
+    "holderId": "Ambiguous-Interactive/IshoBoy:47983858198:unity-validation:isho-ci",
+    "repository": "Ambiguous-Interactive/IshoBoy",
+    "workflow": "Unity CI Validation",
+    "job": "unity-validation",
+    "runId": "47983858198",
+    "runAttempt": "2",
+    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47983858198",
+    "queuedAt": "2026-12-08T04:40:02.830Z",
+    "acquiredAt": "2026-12-08T04:40:06.114Z",
+    "expiresAt": "2026-12-08T08:40:06.114Z",
+    "runnerId": "DAD-MACHINE",
+    "jobId": "147212842541"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/DxMessaging:47976026083:perf-benchmarks:perf-6000.6.0f1-standalone-comparisons",
-      "repository": "Ambiguous-Interactive/DxMessaging",
-      "workflow": "Performance Numbers",
-      "job": "perf-benchmarks",
-      "runId": "47976026083",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/47976026083",
-      "queuedAt": "2026-12-08T04:35:26.786Z",
-      "acquiredAt": "2026-12-08T04:35:28.413Z",
-      "expiresAt": "2026-12-08T08:35:28.413Z",
-      "runnerId": "ELI-MACHINE",
-      "jobId": "147173534196"
-    },
     {
       "holderId": "Ambiguous-Interactive/IshoBoy:47983858198:unity-validation:isho-ci",
       "repository": "Ambiguous-Interactive/IshoBoy",
@@ -46,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "c8b66c7e-5f2e-432b-827e-e9b1c5e97a53",
+      "holderId": "Ambiguous-Interactive/DxMessaging:47976026083:perf-benchmarks:perf-6000.6.0f1-standalone-comparisons",
+      "repository": "Ambiguous-Interactive/DxMessaging",
+      "workflow": "Performance Numbers",
+      "job": "perf-benchmarks",
+      "runId": "47976026083",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/47976026083",
+      "runnerId": "ELI-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-08T04:52:42.815Z",
+      "availableAt": "2026-12-08T04:52:43.815Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-08T04:40:06.115Z"
+  "updatedAt": "2026-12-08T04:52:42.816Z"
 }
