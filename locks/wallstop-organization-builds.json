@@ -2,32 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/IshoBoy:47960437282:build:isho-playtest",
-    "repository": "Ambiguous-Interactive/IshoBoy",
-    "workflow": "Playtest Build",
-    "job": "build",
-    "runId": "47960437282",
+    "holderId": "Ambiguous-Interactive/DxAudio:47965625050:unity-tests:6000.5.2f1-editmode",
+    "repository": "Ambiguous-Interactive/DxAudio",
+    "workflow": "Unity Tests",
+    "job": "unity-tests",
+    "runId": "47965625050",
     "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47960437282",
-    "queuedAt": "2026-12-08T01:50:04.114Z",
-    "acquiredAt": "2026-12-08T01:50:05.604Z",
-    "expiresAt": "2026-12-08T05:50:05.604Z",
-    "runnerId": "DAD-MACHINE"
+    "runUrl": "https://github.com/Ambiguous-Interactive/DxAudio/actions/runs/47965625050",
+    "queuedAt": "2026-12-08T01:50:31.050Z",
+    "acquiredAt": "2026-12-08T01:50:33.529Z",
+    "expiresAt": "2026-12-08T05:50:33.529Z",
+    "runnerId": "ELI-MACHINE",
+    "jobId": "147138679803"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/IshoBoy:47960437282:build:isho-playtest",
-      "repository": "Ambiguous-Interactive/IshoBoy",
-      "workflow": "Playtest Build",
-      "job": "build",
-      "runId": "47960437282",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47960437282",
-      "queuedAt": "2026-12-08T01:50:04.114Z",
-      "acquiredAt": "2026-12-08T01:50:05.604Z",
-      "expiresAt": "2026-12-08T05:50:05.604Z",
-      "runnerId": "DAD-MACHINE"
-    },
     {
       "holderId": "Ambiguous-Interactive/DxAudio:47965625050:unity-tests:6000.5.2f1-editmode",
       "repository": "Ambiguous-Interactive/DxAudio",
@@ -44,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "d6f86441-5037-4aaf-90e0-a4c96b26803c",
+      "holderId": "Ambiguous-Interactive/IshoBoy:47960437282:build:isho-playtest",
+      "repository": "Ambiguous-Interactive/IshoBoy",
+      "workflow": "Playtest Build",
+      "job": "build",
+      "runId": "47960437282",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/47960437282",
+      "runnerId": "DAD-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-08T01:51:23.090Z",
+      "availableAt": "2026-12-08T01:51:24.090Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-08T01:50:33.530Z"
+  "updatedAt": "2026-12-08T01:51:23.090Z"
 }
