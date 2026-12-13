@@ -46,14 +46,22 @@ or writer App. The current inventory is recorded in
    it is under `Ambiguous-Interactive/ambiguous-organization-build-lock`.
    Reusable workflow calls are audited as workflow graph edges. The audit reads
    the called workflow at the pinned commit, from public raw content, without
-   following a redirect, and classifies its jobs. A callee with no Unity step
-   makes the caller a non-licensing job. A callee with a licensed job, a callee
-   job that does not name a hosted runner label, or any Unity reference makes
-   the caller paid. These cases leave the caller unresolved and
-   license-capable: a callee the audit cannot read, a mutable reference, a
-   repository-local action inside the callee, a nested reusable workflow call,
-   `secrets: inherit`, an opaque secrets expression, or a forwarded Unity or
-   lock secret from the reviewed name list.
+   following a redirect, and classifies its jobs. The caller can skip licensed
+   checks only when the audit can inspect the callee, all its jobs run on
+   hosted runners, and no job or reference indicates Unity use. The audit
+   recognizes GitHub's
+   [single-CPU Ubuntu runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+   by its exact `ubuntu-slim` label. A custom label or a runner group still
+   requires the licensed checks.
+
+   For each action in the callee, use `owner/repo`, one `@` and a full commit
+   SHA. You can add a path before the `@`. Use plain path segments with ASCII
+   letters, digits, dots, underscores or hyphens. The audit cannot verify a
+   local action, a Docker image action (even by digest), a
+   nested workflow call or a mutable reference. These calls stay unresolved
+   and require licensed checks. The same rule applies to `secrets: inherit`,
+   an opaque secrets expression or a forwarded Unity or lock secret from the
+   reviewed name list.
 
 ## Release authorization
 
