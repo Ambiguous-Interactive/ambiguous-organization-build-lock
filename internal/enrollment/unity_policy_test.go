@@ -7388,18 +7388,49 @@ func analyzeRemoteCall(t *testing.T, workflow string, source ReusableWorkflowSou
 }
 
 func TestUnityEnrollmentResolvesNonLicensingRemoteReusableWorkflow(t *testing.T) {
-	result := analyzeRemoteCall(
-		t,
-		remoteCallWorkflow(testSHA, ""),
-		remoteReusableResolver(remoteReusableSnapshot(), nil),
-	)
-	if len(result.Findings) != 0 {
-		t.Fatalf("resolved non-licensing call produced findings: %#v", result.Findings)
+	for _, runner := range []string{"ubuntu-latest", "ubuntu-slim", "' Windows-2022 '", "macOS-14"} {
+		callee := strings.Replace(remoteReusableSnapshot(), "ubuntu-latest", runner, 1)
+		result := analyzeRemoteCall(t, remoteCallWorkflow(testSHA, ""), remoteReusableResolver(callee, nil))
+		if len(result.Findings) != 0 || len(result.Inventory) != 0 {
+			t.Fatalf("non-licensing call on %s entered the Unity audit: %#v", runner, result)
+		}
 	}
-	// The resolved callee does no Unity work, so the caller is not a Unity
-	// inventory row at all.
-	if len(result.Inventory) != 0 {
-		t.Fatalf("resolved call was not classified as non-licensing: %#v", result.Inventory)
+}
+
+func TestUnityEnrollmentRequiresPinnedRemoteActionsInReusableWorkflows(t *testing.T) {
+	for _, runner := range []string{"ubuntu-latest", "ubuntu-slim"} {
+		base := strings.Replace(remoteReusableSnapshot(), "ubuntu-latest", runner, 1)
+		for _, testCase := range []struct {
+			uses   string
+			pinned bool
+		}{
+			{"third-party/review@" + testSHA, true},
+			{"third-party/review/.github/actions/check@" + testSHA, true},
+			{"third-party/review@main", false},
+			{"third-party/review@v1", false},
+			{"third-party/review@" + testSHA[:7], false},
+			{"third-party/review", false},
+			{"third-party/review@main@" + testSHA, false},
+			{"review@" + testSHA, false},
+			{"third-party/review/../other@" + testSHA, false},
+			{"third-party/review/${{ inputs.path }}@" + testSHA, false},
+			{"docker://alpine:latest", false},
+			{"docker://alpine@" + testSHA, false},
+			{"docker://alpine@sha256:" + strings.Repeat("a", 64), false},
+		} {
+			callee := base + "      - uses: " + testCase.uses + "\n"
+			result := analyzeRemoteCall(t, remoteCallWorkflow(testSHA, ""), remoteReusableResolver(callee, nil))
+			if testCase.pinned {
+				if len(result.Findings) != 0 || len(result.Inventory) != 0 {
+					t.Errorf("pinned action %q on %s entered the Unity audit: %#v", testCase.uses, runner, result)
+				}
+				continue
+			}
+			codes := findingCodes(result.Findings)
+			if !strings.Contains(codes, "unresolved-reusable-workflow") || !strings.Contains(codes, "missing-licensed-steps") {
+				t.Errorf("action %q on %s did not keep the caller unresolved and paid: %#v", testCase.uses, runner, result)
+			}
+		}
 	}
 }
 
@@ -7476,6 +7507,18 @@ on:
 jobs:
   build:
     runs-on: [self-hosted, Windows]
+    steps:
+      - uses: game-ci/unity-builder@` + testSHA + `
+`,
+		},
+		{
+			name: "Unity action on a hosted single-CPU runner",
+			callee: `name: Build
+on:
+  workflow_call:
+jobs:
+  build:
+    runs-on: ubuntu-slim
     steps:
       - uses: game-ci/unity-builder@` + testSHA + `
 `,
@@ -7687,6 +7730,15 @@ func TestUnityEnrollmentTreatsAnUnprovenRunnerCalleeJobAsPaid(t *testing.T) {
 	// expression or a runner group may select that fleet.
 	for _, runner := range []string{
 		"[self-hosted, Windows]",
+		"[self-hosted, ubuntu-slim]",
+		"custom-ubuntu-slim",
+		"ubuntu-slim-extra",
+		"UBUNTU-SLIM",
+		"'ubuntu-sl\u0130m'",
+		"'ubuntu-slim '",
+		"'ubuntu-slim\u00a0'",
+		"windows-slim",
+		"macos-slim",
 		"${{ matrix.os }}",
 		"${{ inputs.runner }}",
 		"{group: build-pool}",
@@ -7703,7 +7755,7 @@ jobs:
 `
 		result := analyzeRemoteCall(t, remoteCallWorkflow(testSHA, ""), remoteReusableResolver(callee, nil))
 		if !strings.Contains(findingCodes(result.Findings), "missing-licensed-steps") {
-			t.Fatalf("callee runner %q left the caller non-licensing: %#v", runner, result.Findings)
+			t.Errorf("callee runner %q left the caller non-licensing: %#v", runner, result.Findings)
 		}
 	}
 }

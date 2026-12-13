@@ -413,6 +413,12 @@ func (a *analyzer) reusableWorkflowLicensed(target, ref string) (bool, bool) {
 		if err != nil {
 			return false, false
 		}
+		// A workflow pin does not pin the remote actions its steps call.
+		for _, step := range sequenceValues(mappingValue(calledJob, "steps")) {
+			if uses := stepUses(step); uses != "" && !pinnedCalleeAction(uses) {
+				return false, false
+			}
+		}
 		// `jobLicensed` reads `uses:` steps only. Organization Unity work runs on
 		// the self-hosted fleet, so a self-hosted callee job can activate Unity
 		// from a `run:` step that no action reference names.
@@ -432,9 +438,22 @@ func (a *analyzer) reusableWorkflowLicensed(target, ref string) (bool, bool) {
 	return licensed, true
 }
 
-// hostedRunnerLabel matches the reviewed GitHub-hosted label forms. Any other
-// selector needs no literal `self-hosted` to reach a self-hosted runner: a
-// custom label or a runner group does that too.
+var calleeActionSubpath = regexp.MustCompile(`^[a-zA-Z0-9._/-]+$`)
+
+// pinnedCalleeAction accepts a GitHub repository with an optional plain action path.
+// Read the ref from the first @ so a second @ cannot hide a mutable ref.
+func pinnedCalleeAction(uses string) bool {
+	target, ref, _ := strings.Cut(uses, "@")
+	if !isSHA(ref) || path.Clean(target) != target {
+		return false
+	}
+	parts := strings.SplitN(target, "/", 3)
+	return len(parts) >= 2 && validRepository(parts[0]+"/"+parts[1]) &&
+		(len(parts) == 2 || calleeActionSubpath.MatchString(parts[2]))
+}
+
+// hostedRunnerLabel matches the latest and versioned GitHub-hosted labels.
+// Check ubuntu-slim separately so only the exact label qualifies.
 var hostedRunnerLabel = regexp.MustCompile(`^(ubuntu|windows|macos)-(latest|[0-9]+(\.[0-9]+)*)$`)
 
 // hostedRunnerJob reports a callee job with positive evidence of a hosted
@@ -446,7 +465,8 @@ func hostedRunnerJob(job *yaml.Node) bool {
 	if runsOn == nil || runsOn.Kind != yaml.ScalarNode {
 		return false
 	}
-	return hostedRunnerLabel.MatchString(strings.ToLower(strings.TrimSpace(runsOn.Value)))
+	return runsOn.Value == "ubuntu-slim" ||
+		hostedRunnerLabel.MatchString(strings.ToLower(strings.TrimSpace(runsOn.Value)))
 }
 
 // remoteReusableTarget splits `owner/repo/.github/workflows/file.yml` into the
