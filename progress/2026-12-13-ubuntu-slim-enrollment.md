@@ -14,8 +14,17 @@ at `997e553` knew only the latest and numbered Ubuntu labels.
   `Ambiguous-Interactive/review-tools` at
   `cb3cba76bff7f523329efe92d06809bf6de050f9` to both versions of the audit.
   After the fix both revisions had 13 jobs and zero DxAudio findings.
-  The other seven enrolled repositories were absent. The organization
-  result stayed incomplete and the command returned a nonzero status.
+  This first check covered DxAudio alone. The audit marked the missing
+  repositories and refused to report a complete result.
+- I then ran the audit on the same eight default-branch commits before
+  and after the change. Both runs read all eight repositories and the
+  same three pinned workflows. Findings fell from 37 to 23. The inventory
+  went from 171 jobs to 164. The only differences were seven hosted
+  review jobs and their two findings each.
+- On DxAudio `34e3c37`, both licensed jobs and the cleanup job kept their
+  classifications. The two review findings cleared. Both full commands
+  still returned exit code 1 because the other 23 findings remain. See
+  [the organization audit](https://github.com/Ambiguous-Interactive/ambiguous-organization-build-lock/issues/113).
 - The focused enrollment tests, the 14 documentation tests and
   `bash .devcontainer/scripts/verify.sh` passed. This included normal
   and race tests for 14 Go packages. The Node suite passed 1,162 tests
