@@ -29,8 +29,12 @@
       "expiresAt": "2026-12-13T07:08:01.086Z",
       "runnerId": "DAD-MACHINE",
       "jobId": "150838238740"
-    },
+    }
+  ],
+  "queue": [],
+  "reservations": [
     {
+      "reservationId": "f148959f-9030-4421-9e6a-a2a09efd24f2",
       "holderId": "Ambiguous-Interactive/DxMessaging:49059822591:perf-benchmarks:perf-6000.6.0f1-standalone-internal",
       "repository": "Ambiguous-Interactive/DxMessaging",
       "workflow": "Performance Numbers",
@@ -38,15 +42,13 @@
       "runId": "49059822591",
       "runAttempt": "1",
       "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/49059822591",
-      "queuedAt": "2026-12-13T03:20:11.304Z",
-      "acquiredAt": "2026-12-13T03:20:13.218Z",
-      "expiresAt": "2026-12-13T07:20:13.218Z",
       "runnerId": "ELI-MACHINE",
-      "jobId": "150908537033"
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-13T03:38:21.498Z",
+      "availableAt": "2026-12-13T03:38:22.498Z"
     }
   ],
-  "queue": [],
-  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-12-13T03:20:13.219Z"
+  "updatedAt": "2026-12-13T03:38:21.499Z"
 }
