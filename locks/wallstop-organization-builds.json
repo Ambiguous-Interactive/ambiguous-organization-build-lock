@@ -29,8 +29,12 @@
       "expiresAt": "2026-12-14T01:15:24.911Z",
       "runnerId": "DAD-MACHINE",
       "jobId": "151236321971"
-    },
+    }
+  ],
+  "queue": [],
+  "reservations": [
     {
+      "reservationId": "2b1a6785-516f-462e-aa88-e32c97de9a24",
       "holderId": "Ambiguous-Interactive/unity-helpers:49161767836:unitypackage-smoke:unitypackage-smoke-49161767836",
       "repository": "Ambiguous-Interactive/unity-helpers",
       "workflow": "Unity Tests",
@@ -38,15 +42,13 @@
       "runId": "49161767836",
       "runAttempt": "1",
       "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/49161767836",
-      "queuedAt": "2026-12-13T21:45:35.975Z",
-      "acquiredAt": "2026-12-13T21:45:37.456Z",
-      "expiresAt": "2026-12-14T01:45:37.456Z",
       "runnerId": "ELI-MACHINE",
-      "jobId": "151232257590"
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-13T21:46:37.293Z",
+      "availableAt": "2026-12-13T21:46:38.293Z"
     }
   ],
-  "queue": [],
-  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-12-13T21:45:37.456Z"
+  "updatedAt": "2026-12-13T21:46:37.294Z"
 }
