@@ -2,34 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/DxTerminal:49238896364:unity-tests:6000.5.2f1-package",
-    "repository": "Ambiguous-Interactive/DxTerminal",
-    "workflow": "Unity Tests",
-    "job": "unity-tests",
-    "runId": "49238896364",
+    "holderId": "Ambiguous-Interactive/IshoBoy:49242206143:unity-validation:isho-ci",
+    "repository": "Ambiguous-Interactive/IshoBoy",
+    "workflow": "Unity CI Validation",
+    "job": "unity-validation",
+    "runId": "49242206143",
     "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/DxTerminal/actions/runs/49238896364",
-    "queuedAt": "2026-12-14T08:13:31.903Z",
-    "acquiredAt": "2026-12-14T08:13:33.731Z",
-    "expiresAt": "2026-12-14T12:13:33.731Z",
-    "runnerId": "ELI-MACHINE",
-    "jobId": "151480401370"
+    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/49242206143",
+    "queuedAt": "2026-12-14T08:17:59.433Z",
+    "acquiredAt": "2026-12-14T08:18:01.265Z",
+    "expiresAt": "2026-12-14T12:18:01.265Z",
+    "runnerId": "DAD-MACHINE",
+    "jobId": "151491408464"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/DxTerminal:49238896364:unity-tests:6000.5.2f1-package",
-      "repository": "Ambiguous-Interactive/DxTerminal",
-      "workflow": "Unity Tests",
-      "job": "unity-tests",
-      "runId": "49238896364",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/DxTerminal/actions/runs/49238896364",
-      "queuedAt": "2026-12-14T08:13:31.903Z",
-      "acquiredAt": "2026-12-14T08:13:33.731Z",
-      "expiresAt": "2026-12-14T12:13:33.731Z",
-      "runnerId": "ELI-MACHINE",
-      "jobId": "151480401370"
-    },
     {
       "holderId": "Ambiguous-Interactive/IshoBoy:49242206143:unity-validation:isho-ci",
       "repository": "Ambiguous-Interactive/IshoBoy",
@@ -46,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "c5ec8293-2a41-4ecb-abc7-1bb1bb8a7df5",
+      "holderId": "Ambiguous-Interactive/DxTerminal:49238896364:unity-tests:6000.5.2f1-package",
+      "repository": "Ambiguous-Interactive/DxTerminal",
+      "workflow": "Unity Tests",
+      "job": "unity-tests",
+      "runId": "49238896364",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/DxTerminal/actions/runs/49238896364",
+      "runnerId": "ELI-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-14T08:19:52.127Z",
+      "availableAt": "2026-12-14T08:19:53.127Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-14T08:18:01.265Z"
+  "updatedAt": "2026-12-14T08:19:52.128Z"
 }
