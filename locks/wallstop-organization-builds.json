@@ -2,32 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/IshoBoy:49254538202:build:isho-build",
+    "holderId": "Ambiguous-Interactive/IshoBoy:49256478160:unity-validation:isho-ci",
     "repository": "Ambiguous-Interactive/IshoBoy",
-    "workflow": "Build and Deploy to Steam",
-    "job": "build",
-    "runId": "49254538202",
+    "workflow": "Unity CI Validation",
+    "job": "unity-validation",
+    "runId": "49256478160",
     "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/49254538202",
-    "queuedAt": "2026-12-14T09:41:09.852Z",
-    "acquiredAt": "2026-12-14T09:41:11.545Z",
-    "expiresAt": "2026-12-14T13:41:11.545Z",
-    "runnerId": "DAD-MACHINE"
+    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/49256478160",
+    "queuedAt": "2026-12-14T09:46:17.607Z",
+    "acquiredAt": "2026-12-14T09:46:20.950Z",
+    "expiresAt": "2026-12-14T13:46:20.950Z",
+    "runnerId": "ELI-MACHINE",
+    "jobId": "151540597321"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/IshoBoy:49254538202:build:isho-build",
-      "repository": "Ambiguous-Interactive/IshoBoy",
-      "workflow": "Build and Deploy to Steam",
-      "job": "build",
-      "runId": "49254538202",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/49254538202",
-      "queuedAt": "2026-12-14T09:41:09.852Z",
-      "acquiredAt": "2026-12-14T09:41:11.545Z",
-      "expiresAt": "2026-12-14T13:41:11.545Z",
-      "runnerId": "DAD-MACHINE"
-    },
     {
       "holderId": "Ambiguous-Interactive/IshoBoy:49256478160:unity-validation:isho-ci",
       "repository": "Ambiguous-Interactive/IshoBoy",
@@ -44,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "15d32d43-481a-4c8d-9e0f-d2c718023ba0",
+      "holderId": "Ambiguous-Interactive/IshoBoy:49254538202:build:isho-build",
+      "repository": "Ambiguous-Interactive/IshoBoy",
+      "workflow": "Build and Deploy to Steam",
+      "job": "build",
+      "runId": "49254538202",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/49254538202",
+      "runnerId": "DAD-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-14T09:46:23.880Z",
+      "availableAt": "2026-12-14T09:46:24.880Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-14T09:46:20.951Z"
+  "updatedAt": "2026-12-14T09:46:23.881Z"
 }
