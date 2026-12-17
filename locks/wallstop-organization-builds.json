@@ -1,26 +1,38 @@
 {
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
-  "holder": null,
-  "holders": [],
-  "queue": [],
-  "reservations": [
+  "holder": {
+    "holderId": "Ambiguous-Interactive/unity-helpers:50037351299:unity-tests-single-threaded:6000.6.0f1-single-threaded",
+    "repository": "Ambiguous-Interactive/unity-helpers",
+    "workflow": "Unity Tests",
+    "job": "unity-tests-single-threaded",
+    "runId": "50037351299",
+    "runAttempt": "1",
+    "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/50037351299",
+    "queuedAt": "2026-12-17T11:01:18.501Z",
+    "acquiredAt": "2026-12-17T11:01:20.233Z",
+    "expiresAt": "2026-12-17T15:01:20.233Z",
+    "runnerId": "ELI-MACHINE",
+    "jobId": "154250571794"
+  },
+  "holders": [
     {
-      "reservationId": "4949242e-0f73-489c-ac05-8b0bde28a335",
-      "holderId": "Ambiguous-Interactive/unity-helpers:50018576028:unity-tests:6000.5.2f1",
+      "holderId": "Ambiguous-Interactive/unity-helpers:50037351299:unity-tests-single-threaded:6000.6.0f1-single-threaded",
       "repository": "Ambiguous-Interactive/unity-helpers",
-      "workflow": "Unity Compatibility",
-      "job": "unity-tests",
-      "runId": "50018576028",
+      "workflow": "Unity Tests",
+      "job": "unity-tests-single-threaded",
+      "runId": "50037351299",
       "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/50018576028",
+      "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/50037351299",
+      "queuedAt": "2026-12-17T11:01:18.501Z",
+      "acquiredAt": "2026-12-17T11:01:20.233Z",
+      "expiresAt": "2026-12-17T15:01:20.233Z",
       "runnerId": "ELI-MACHINE",
-      "state": "cooldown",
-      "reason": "cleanup-confirmed",
-      "createdAt": "2026-12-17T11:00:18.778Z",
-      "availableAt": "2026-12-17T11:00:19.778Z"
+      "jobId": "154250571794"
     }
   ],
+  "queue": [],
+  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-12-17T11:00:18.778Z"
+  "updatedAt": "2026-12-17T11:01:20.233Z"
 }
