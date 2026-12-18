@@ -2,34 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/unity-helpers:50270328353:unity-tests-single-threaded:6000.6.0f1-single-threaded",
+    "holderId": "Ambiguous-Interactive/unity-helpers:50262870777:unity-tests:2022.3.45f1",
     "repository": "Ambiguous-Interactive/unity-helpers",
-    "workflow": "Unity Tests",
-    "job": "unity-tests-single-threaded",
-    "runId": "50270328353",
+    "workflow": "Unity Compatibility",
+    "job": "unity-tests",
+    "runId": "50262870777",
     "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/50270328353",
-    "queuedAt": "2026-12-18T09:55:49.955Z",
-    "acquiredAt": "2026-12-18T09:55:51.839Z",
-    "expiresAt": "2026-12-18T13:55:51.839Z",
-    "runnerId": "ELI-MACHINE",
-    "jobId": "155051027079"
+    "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/50262870777",
+    "queuedAt": "2026-12-18T10:07:34.776Z",
+    "acquiredAt": "2026-12-18T10:07:36.612Z",
+    "expiresAt": "2026-12-18T14:07:36.612Z",
+    "runnerId": "DAD-MACHINE",
+    "jobId": "155030302679"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/unity-helpers:50270328353:unity-tests-single-threaded:6000.6.0f1-single-threaded",
-      "repository": "Ambiguous-Interactive/unity-helpers",
-      "workflow": "Unity Tests",
-      "job": "unity-tests-single-threaded",
-      "runId": "50270328353",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/50270328353",
-      "queuedAt": "2026-12-18T09:55:49.955Z",
-      "acquiredAt": "2026-12-18T09:55:51.839Z",
-      "expiresAt": "2026-12-18T13:55:51.839Z",
-      "runnerId": "ELI-MACHINE",
-      "jobId": "155051027079"
-    },
     {
       "holderId": "Ambiguous-Interactive/unity-helpers:50262870777:unity-tests:2022.3.45f1",
       "repository": "Ambiguous-Interactive/unity-helpers",
@@ -46,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "7c572877-b8d0-4760-ab2b-5a884ce21a8e",
+      "holderId": "Ambiguous-Interactive/unity-helpers:50270328353:unity-tests-single-threaded:6000.6.0f1-single-threaded",
+      "repository": "Ambiguous-Interactive/unity-helpers",
+      "workflow": "Unity Tests",
+      "job": "unity-tests-single-threaded",
+      "runId": "50270328353",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/50270328353",
+      "runnerId": "ELI-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-18T10:15:44.483Z",
+      "availableAt": "2026-12-18T10:15:45.483Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-18T10:07:36.613Z"
+  "updatedAt": "2026-12-18T10:15:44.484Z"
 }
