@@ -2,34 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/DxAudio:50242297622:unity-tests:6000.5.2f1-editmode",
-    "repository": "Ambiguous-Interactive/DxAudio",
-    "workflow": "Unity Tests",
-    "job": "unity-tests",
-    "runId": "50242297622",
+    "holderId": "Ambiguous-Interactive/IshoBoy:50242383432:unity-validation:isho-ci",
+    "repository": "Ambiguous-Interactive/IshoBoy",
+    "workflow": "Unity CI Validation",
+    "job": "unity-validation",
+    "runId": "50242383432",
     "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/DxAudio/actions/runs/50242297622",
-    "queuedAt": "2026-12-18T06:44:12.588Z",
-    "acquiredAt": "2026-12-18T06:44:15.623Z",
-    "expiresAt": "2026-12-18T10:44:15.623Z",
-    "runnerId": "DAD-MACHINE",
-    "jobId": "154957605143"
+    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/50242383432",
+    "queuedAt": "2026-12-18T06:45:08.960Z",
+    "acquiredAt": "2026-12-18T06:45:10.641Z",
+    "expiresAt": "2026-12-18T10:45:10.641Z",
+    "runnerId": "ELI-MACHINE",
+    "jobId": "154958032652"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/DxAudio:50242297622:unity-tests:6000.5.2f1-editmode",
-      "repository": "Ambiguous-Interactive/DxAudio",
-      "workflow": "Unity Tests",
-      "job": "unity-tests",
-      "runId": "50242297622",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/DxAudio/actions/runs/50242297622",
-      "queuedAt": "2026-12-18T06:44:12.588Z",
-      "acquiredAt": "2026-12-18T06:44:15.623Z",
-      "expiresAt": "2026-12-18T10:44:15.623Z",
-      "runnerId": "DAD-MACHINE",
-      "jobId": "154957605143"
-    },
     {
       "holderId": "Ambiguous-Interactive/IshoBoy:50242383432:unity-validation:isho-ci",
       "repository": "Ambiguous-Interactive/IshoBoy",
@@ -46,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "0d9b165b-f2c4-4aed-a56d-ad497ffc8a40",
+      "holderId": "Ambiguous-Interactive/DxAudio:50242297622:unity-tests:6000.5.2f1-editmode",
+      "repository": "Ambiguous-Interactive/DxAudio",
+      "workflow": "Unity Tests",
+      "job": "unity-tests",
+      "runId": "50242297622",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/DxAudio/actions/runs/50242297622",
+      "runnerId": "DAD-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-18T06:51:04.375Z",
+      "availableAt": "2026-12-18T06:51:05.375Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-18T06:45:10.641Z"
+  "updatedAt": "2026-12-18T06:51:04.375Z"
 }
