@@ -1,36 +1,8 @@
 {
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
-  "holder": {
-    "holderId": "Ambiguous-Interactive/DxMessaging:50705132341:unity-tests:6000.3.16f1-standalone-all-modes",
-    "repository": "Ambiguous-Interactive/DxMessaging",
-    "workflow": "Unity Tests",
-    "job": "unity-tests",
-    "runId": "50705132341",
-    "runAttempt": "1",
-    "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/50705132341",
-    "queuedAt": "2026-12-21T02:48:38.231Z",
-    "acquiredAt": "2026-12-21T02:48:39.979Z",
-    "expiresAt": "2026-12-21T06:48:39.979Z",
-    "runnerId": "ELI-MACHINE",
-    "jobId": "156462852581"
-  },
-  "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/DxMessaging:50705132341:unity-tests:6000.3.16f1-standalone-all-modes",
-      "repository": "Ambiguous-Interactive/DxMessaging",
-      "workflow": "Unity Tests",
-      "job": "unity-tests",
-      "runId": "50705132341",
-      "runAttempt": "1",
-      "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/50705132341",
-      "queuedAt": "2026-12-21T02:48:38.231Z",
-      "acquiredAt": "2026-12-21T02:48:39.979Z",
-      "expiresAt": "2026-12-21T06:48:39.979Z",
-      "runnerId": "ELI-MACHINE",
-      "jobId": "156462852581"
-    }
-  ],
+  "holder": null,
+  "holders": [],
   "queue": [],
   "reservations": [
     {
@@ -46,8 +18,22 @@
       "state": "quarantine",
       "reason": "return-terminated",
       "createdAt": "2026-12-21T03:02:03.885Z"
+    },
+    {
+      "reservationId": "3811f198-03bc-4f37-a8d0-b3bc45f0e00f",
+      "holderId": "Ambiguous-Interactive/DxMessaging:50705132341:unity-tests:6000.3.16f1-standalone-all-modes",
+      "repository": "Ambiguous-Interactive/DxMessaging",
+      "workflow": "Unity Tests",
+      "job": "unity-tests",
+      "runId": "50705132341",
+      "runAttempt": "1",
+      "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/50705132341",
+      "runnerId": "ELI-MACHINE",
+      "state": "quarantine",
+      "reason": "scheduled stale reaping: holder job 156462852581 is completed",
+      "createdAt": "2026-12-21T03:16:29.593Z"
     }
   ],
   "activeIncident": null,
-  "updatedAt": "2026-12-21T03:02:03.886Z"
+  "updatedAt": "2026-12-21T03:16:29.594Z"
 }
