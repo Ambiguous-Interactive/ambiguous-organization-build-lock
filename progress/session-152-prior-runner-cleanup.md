@@ -70,3 +70,12 @@ an explicit revocation there. This includes the original job, whose
 evidence was in an editor artifact. Expired artifacts and missing runner
 logs prevent a complete count. Do not infer that no other revocation
 occurred. The observation covers these admissions only.
+
+The editor artifact review covered 76 of the 92 failed jobs. Match
+the Unity version, run and upload time inside the job or within ten
+seconds of its end. Verify the archive SHA-256 before reading. Scan
+only `mode-controller.log` entries in memory. None of 477 entries in
+361 archives contained the reported revocation message. The original
+job has no retained archive. Some archives include earlier attempts.
+The entries are evidence sources, not independent incidents. No editor
+logs or license data are part of this record.
