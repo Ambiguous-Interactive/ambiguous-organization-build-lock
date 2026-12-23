@@ -18,6 +18,7 @@ permissions:
 jobs:
   release:
     name: Create semantic release
+    if: github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

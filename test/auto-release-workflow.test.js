@@ -22,6 +22,7 @@ test("auto release workflow is scheduled and uses semantic-release", () => {
   assert.match(text, /^\s*name:\s*Auto release\s*$/m);
   assert.match(text, /^\s*-\s*cron:\s*"0 9 \* \* 1"\s*$/m);
   assert.match(text, /^\s*workflow_dispatch:\s*$/m);
+  assert.match(text, /^  release:\n(?:    name: [^\n]+\n)?    if: github\.ref == 'refs\/heads\/main' && github\.ref_protected$/m);
   assert.match(text, /^\s*concurrency:\s*$/m);
   assert.match(text, /^\s*group:\s*auto-release\s*$/m);
   assert.match(text, /^\s*cancel-in-progress:\s*false\s*$/m);
@@ -79,12 +80,15 @@ test("release authorization stays a reviewed human merge decision", () => {
   assert.match(script, /approvedReturnShas/);
   assert.match(script, /is already authorized/);
   assert.match(script, /GH_TOKEN="\$\{RELEASE_AUTHORIZATION:\?RELEASE_AUTHORIZATION is required\}"/);
-  assert.match(script, /git push origin --delete "\$\{branch\}"/);
+  assert.doesNotMatch(script, /git push (?:--force |origin --delete )/);
+  assert.ok(script.includes('--force-with-lease="${branch_ref}:" origin "${offer_sha}:${branch_ref}"'));
+  assert.ok(script.includes('--force-with-lease="${branch_ref}:${offer_sha}" origin ":${branch_ref}"'));
   assert.match(script, /Could not open the authorization pull request/);
-  assert.match(script, /git checkout -B "\$\{branch\}" origin\/main/);
+  assert.match(script, /git checkout -B "\$\{branch\}" "\$\{main_sha\}"/);
   assert.match(script, /before any file mutation/);
   assert.match(script, /git commit -m "chore: authorize v\$\{RELEASE_VERSION\} adoption"/);
   assert.match(script, /gh pr create/);
+  assert.match(script, /gh pr create \\\n  --base main \\/);
   assert.match(script, /gh workflow run "Build lock CI" --ref "\$\{branch\}"/);
   assert.match(script, /merge = the authorization decision/);
   assert.match(script, /credential-bearing return path/);

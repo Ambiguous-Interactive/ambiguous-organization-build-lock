@@ -11,14 +11,33 @@ GITHUB_REPOSITORY="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 policy_path="unity-enrollment-policy.json"
 facts_path="docs/operations-facts.json"
 
+# Check the live main ref. A local tracking ref can be stale.
+main_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+verify_main() {
+  local remote
+  if [[ "${GITHUB_REF:-refs/heads/main}" != refs/heads/main || "${GITHUB_SHA:-${main_sha}}" != "${main_sha}" ]] ||
+    ! remote="$(git ls-remote --refs origin refs/heads/main)" ||
+    [[ "${remote}" != "${main_sha}"$'\trefs/heads/main' ]]; then
+    echo "::error::Cannot confirm the workflow checkout is current on main. Retry from the latest main commit." >&2
+    exit 1
+  fi
+}
+
 # Check the same reviewed target as the consumer repin before any success.
 # With an expected previous SHA, recheck the checkout and prepare both files.
 release_record() {
-  node - "${policy_path}" "${facts_path}" "${release_sha}" "v${RELEASE_VERSION}" "${recorded_tag}" "${1:-}" <<'EOF'
+  node - "${policy_path}" "${facts_path}" "${release_sha}" "v${RELEASE_VERSION}" "${recorded_tag}" "${main_sha}" "${1:-}" <<'EOF'
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
-const [policyPath, factsPath, releaseSha, tag, recordedTag, expectedPrevious] = process.argv.slice(2);
-const policy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
+const [policyPath, factsPath, releaseSha, tag, recordedTag, mainSha, expectedPrevious] = process.argv.slice(2);
+function readMainFile(file) {
+  const bytes = fs.readFileSync(file);
+  if (!bytes.equals(execFileSync("git", ["cat-file", "blob", mainSha + ":" + file]))) {
+    throw new Error(file + " must match the reviewed commit on main.");
+  }
+  return bytes;
+}
+const policy = JSON.parse(readMainFile(policyPath).toString("utf8"));
 const keys = ["approvedLockShas", "approvedReturnShas"];
 for (const key of keys) {
   if (!Array.isArray(policy[key]) ||
@@ -52,7 +71,7 @@ if (!latest || !policy.approvedReturnShas.includes(latest.commit)) {
   throw new Error("The newest tagged lock approval must also be in approvedReturnShas.");
 }
 
-const bytes = fs.readFileSync(factsPath);
+const bytes = readMainFile(factsPath);
 const render = (value) => Buffer.from(JSON.stringify(value, null, 2) + "\n");
 let facts;
 try {
@@ -122,6 +141,7 @@ if [[ ! -f "${policy_path}" ]]; then
   exit 1
 fi
 
+verify_main
 check_policy_readable
 
 # The step runs on every workflow run, not only when a release was just
@@ -185,6 +205,7 @@ if [[ -n "${PUBLISHED_RELEASE_SHA:-}" && "${PUBLISHED_RELEASE_SHA}" != "${releas
 fi
 
 previous_sha="$(release_record)"
+verify_main
 if [[ "${previous_sha}" == "${release_sha}" ]]; then
   echo "Release ${RELEASE_VERSION} (${release_sha}) is already authorized."
   exit 0
@@ -211,18 +232,70 @@ fi
 
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-# Branch from the live default branch, before any file mutation, so a policy
-# change on main since the release cannot block this retry with a dirty file.
-git checkout -B "${branch}" origin/main
-# The checkout above replaced the working tree, so the policy this script now
-# reads and writes is not the one the earlier check read.
+# Branch from the verified main commit before any file mutation.
+git checkout -B "${branch}" "${main_sha}"
+# Check the policy again after checkout and exclude unrelated staged work.
 check_policy_readable
+if ! git diff --cached --quiet "${main_sha}"; then
+  echo "::error::The index must match the reviewed commit on main." >&2
+  exit 1
+fi
 
 release_record "${previous_sha}"
 
 git add "${policy_path}" "${facts_path}"
 git commit -m "chore: authorize v${RELEASE_VERSION} adoption"
-git push --force origin "${branch}"
+# A previous run can stop between the push and PR creation. Reuse only
+# the same offer on the same base. Never replace a branch during recovery.
+branch_ref="refs/heads/${branch}"
+offer_sha="$(git rev-parse --verify HEAD)"
+created_here=false
+existing="$(git ls-remote --refs origin "${branch_ref}")"
+if [[ -n "${existing}" ]]; then
+  git fetch --no-prune --no-tags origin "${branch_ref}"
+  retry_sha="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+  if [[ "${existing}" != "${retry_sha}"$'\t'"${branch_ref}" ]]; then
+    echo "::error::The authorization branch changed during recovery." >&2
+    exit 1
+  fi
+  # Compare the raw tree, parents, identities and message. Only the
+  # author and committer times can differ between attempts.
+  node - "${offer_sha}" "${retry_sha}" <<'EOF'
+const { execFileSync } = require("node:child_process");
+function comparable(sha) {
+  const bytes = execFileSync("git", ["cat-file", "commit", sha]);
+  const lines = bytes.toString("latin1").split("\n");
+  for (const [index, field] of [[2, "author"], [3, "committer"]]) {
+    const identity = /^(author|committer) (.*>) [0-9]+ [+-][0-9]{4}$/.exec(lines[index]);
+    if (identity?.[1] !== field) throw new Error("Unexpected authorization commit headers.");
+    lines[index] = identity[2];
+  }
+  return lines.join("\n");
+}
+if (comparable(process.argv[2]) !== comparable(process.argv[3])) {
+  throw new Error("The existing branch does not match the proposed authorization. Check it before retrying.");
+}
+EOF
+  offer_sha="${retry_sha}"
+else
+  # The empty lease requires an absent ref. An identical commit that is
+  # already up to date does not give this attempt permission to delete it.
+  verify_main
+  pushed="$(git push --porcelain --no-follow-tags --force-with-lease="${branch_ref}:" origin "${offer_sha}:${branch_ref}")"
+  if grep -Fq $'*\t'"${offer_sha}:${branch_ref}"$'\t' <<<"${pushed}"; then
+    created_here=true
+  fi
+fi
+
+verify_offer_head() {
+  local remote
+  verify_main
+  if ! remote="$(git ls-remote --refs origin "${branch_ref}")" ||
+    [[ "${remote}" != "${offer_sha}"$'\t'"${branch_ref}" ]]; then
+    echo "::error::Cannot confirm the authorization branch tip. Check the offer before retrying." >&2
+    exit 1
+  fi
+}
 
 body_file="$(mktemp)"
 trap 'rm -f "${body_file}"' EXIT
@@ -244,8 +317,10 @@ EOF
 
 # The repository may block the workflow identity from opening pull requests.
 # Open the pull request with the reviewed writer App identity instead, and
-# leave no unreviewed branch behind when creation fails.
+# remove only a new, unchanged branch after a confirmed failure.
+verify_offer_head
 if ! GH_TOKEN="${RELEASE_AUTHORIZATION:?RELEASE_AUTHORIZATION is required}" gh pr create \
+  --base main \
   --head "${branch}" \
   --title "Authorize v${RELEASE_VERSION} release adoption" \
   --body-file "${body_file}"; then
@@ -253,12 +328,12 @@ if ! GH_TOKEN="${RELEASE_AUTHORIZATION:?RELEASE_AUTHORIZATION is required}" gh p
   # Only delete the branch when no pull request uses it, and say so when the
   # deletion itself fails.
   open_prs="$(gh pr list --head "${branch}" --state open --json number --jq length)"
-  if [[ "${open_prs}" == "0" ]]; then
-    if ! git push origin --delete "${branch}" >/dev/null 2>&1; then
+  if [[ "${open_prs}" == "0" && "${created_here}" == true ]]; then
+    if ! git push --no-follow-tags --force-with-lease="${branch_ref}:${offer_sha}" origin ":${branch_ref}" >/dev/null 2>&1; then
       echo "::warning::Could not delete the unreviewed branch ${branch}." >&2
     fi
   else
-    echo "::warning::An authorization pull request for ${branch} appeared during creation; keeping the branch." >&2
+    echo "::warning::An offer or branch already exists. Keeping ${branch}." >&2
   fi
   echo "::error::Could not open the authorization pull request." >&2
   exit 1
@@ -266,5 +341,6 @@ fi
 
 # Bot-created pull requests do not start hosted checks on their own. Dispatch
 # the required workflow on the branch so the pull request shows real results.
+verify_offer_head
 gh workflow run "Build lock CI" --ref "${branch}" \
   || echo "::warning::Build lock CI dispatch failed; run it on ${branch} before merge."

@@ -149,6 +149,12 @@ lifecycle.
 
 ## Consumer repin automation
 
+Run `Auto release` from protected `main`. The authorization step checks
+the checkout against the current remote commit. The policy and release
+record must match that commit. The step checks `main` again before it
+pushes an offer, opens a PR against `main` or requests CI. If `main`
+changes, start a new run from its current tip.
+
 Each release authorization PR must update `publishedRelease` and the two
 standard allowlists together. Verify both tags on the remote. The new tag
 must resolve to the proposed commit. For a new release, verify the tag
@@ -156,6 +162,14 @@ against the publishing run's commit. Stop if a cached tag changes
 commits during the fetch. A retry can run on a later main commit.
 Compare that offer to the original publishing run before merge.
 A fresh checkout alone cannot detect an earlier tag change.
+
+If PR creation stops after the push and `main` has not changed, retry
+from `main`. The retry can reuse the original branch when only the
+commit times differ. It checks
+the tree, parent, identities and message. Never overwrite a different
+branch. Compare its history with the proposed authorization before recovery.
+The workflow can delete only a branch it created in this attempt. It must
+see no open PR and the exact commit it pushed.
 
 Check the previous record against
 the highest stable version tag on an approved lock commit. That commit

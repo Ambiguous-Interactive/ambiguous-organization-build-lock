@@ -830,9 +830,11 @@ function releaseAuthorizationHarness(t, {
   authorizedTags,
   omitTag = null,
   declinedPrs = false,
+  advanceAuthorizationOnCreate = false,
+  advanceMainOnCreate = false,
   prCreateStatus = "0",
   unreadablePolicy = false,
-  unreadablePolicyOnMainOnly = false,
+  unreadablePolicyOnOfferCheckout = false,
   escapedSurrogatePolicy = false,
   releaseFactsError = null,
   extraUntaggedLock = false,
@@ -919,21 +921,19 @@ function releaseAuthorizationHarness(t, {
 
   gitRun(root, "clone", "-q", remotePath, work);
 
-  if (unreadablePolicyOnMainOnly) {
-    // Advance the remote default branch after the clone, so the working tree
-    // holds a readable policy while `origin/main` holds one the script cannot
-    // read. The script checks out `origin/main` before it writes, so only a
-    // check that runs after the checkout can see this file.
+  if (unreadablePolicyOnOfferCheckout) {
+    // Keep the remote main commit fixed. Corrupt the working copy only
+    // when the script checks out its offer branch.
     const marker = "UNREADABLE-BYTE";
     const advanced = Buffer.from(
       JSON.stringify({ ...policy, note: `caf${marker}-note` }),
       "utf8"
     );
     advanced[advanced.indexOf(marker)] = 0x89;
-    fs.writeFileSync(path.join(seed, "unity-enrollment-policy.json"), advanced);
-    gitRun(seed, "commit", "-aqm", "policy this script cannot read");
-    gitRun(seed, "push", "-q", "origin", "main");
-    gitRun(work, "fetch", "-q", "origin");
+    const invalid = path.join(root, "unreadable-policy.json");
+    fs.writeFileSync(invalid, advanced);
+    writeExecutable(path.join(work, ".git", "hooks", "post-checkout"),
+      '#!/bin/sh\ncp "' + invalid + '" unity-enrollment-policy.json\n');
   }
 
   const shims = path.join(root, "shims");
@@ -970,6 +970,13 @@ function releaseAuthorizationHarness(t, {
     "  exit 0",
     "fi",
     'if [ "$1" = "pr" ] && [ "$2" = "create" ]; then',
+    ...(advanceAuthorizationOnCreate ? [
+      '  git commit --quiet --allow-empty -m "New work"',
+      '  git push --quiet origin HEAD:refs/heads/release-authorization/v1.15.0'
+    ] : []),
+    ...(advanceMainOnCreate ? [
+      '  git --git-dir="' + remotePath + '" update-ref refs/heads/main refs/heads/advanced-main'
+    ] : []),
     '  exit "${TEST_PR_CREATE_STATUS}"',
     "fi",
     'if [ "$1" = "workflow" ] && [ "$2" = "run" ]; then',
@@ -984,13 +991,16 @@ function releaseAuthorizationHarness(t, {
     work,
     events,
     shasByTag,
-    run: (version = "", publishedSha = "") => childProcess.spawnSync("bash", [authorizationScriptPath], {
+    run: (version = "", publishedSha = "", createStatus = prCreateStatus) => childProcess.spawnSync("bash", [authorizationScriptPath], {
       cwd: work,
       encoding: "utf8",
       env: {
         ...process.env,
         PATH: `${shims}:${process.env.PATH}`,
         GITHUB_REPOSITORY: "Ambiguous-Interactive/ambiguous-organization-build-lock",
+        GITHUB_SHA: gitRun(work, "rev-parse", "HEAD"),
+        GITHUB_REF: "refs/heads/main",
+        GIT_ALLOW_PROTOCOL: "file",
         RELEASE_VERSION: version,
         PUBLISHED_RELEASE_SHA: publishedSha,
         GH_TOKEN: "test-github-token",
@@ -998,7 +1008,7 @@ function releaseAuthorizationHarness(t, {
         TEST_EVENTS: events,
         TEST_RELEASES_PAYLOAD: releasesPayload,
         TEST_PR_STATE: prState,
-        TEST_PR_CREATE_STATUS: String(prCreateStatus)
+        TEST_PR_CREATE_STATUS: String(createStatus)
       }
     })
   };

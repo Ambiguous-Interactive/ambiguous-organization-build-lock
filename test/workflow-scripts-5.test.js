@@ -8,6 +8,7 @@ const {
   fs,
   path,
   gitRun,
+  writeExecutable,
   consumerRepinHarness,
   repinEventLog,
   releaseAuthorizationHarness,
@@ -97,7 +98,7 @@ test("release authorization offers only the newest unauthorized release", (t) =>
 
   assert.equal(result.status, 0, result.stderr);
   const events = fs.readFileSync(harness.events, "utf8");
-  assert.match(events, /gh pr create/);
+  assert.match(events, /gh pr create --base main --head release-authorization\/v1\.15\.0 /);
   assert.match(events, /gh workflow run/);
   const releaseSha = harness.shasByTag.get("v1.15.0");
   const pushed = gitRun(
@@ -407,14 +408,14 @@ test("release authorization refuses a policy it cannot read as UTF-8", (t) => {
 });
 
 
-// The script checks out `origin/main` before it writes, so the working tree
+// The script checks out the offer branch before it writes, so the working tree
 // it starts from and the file it writes can be different files. A check that
 // runs only before the checkout reads a policy the rewrite never sees.
 test("release authorization re-checks the policy the checkout replaced", (t) => {
   const harness = releaseAuthorizationHarness(t, {
     publishedReleases: defaultPublishedReleases(),
     authorizedTags: ["v1.14.0"],
-    unreadablePolicyOnMainOnly: true
+    unreadablePolicyOnOfferCheckout: true
   });
 
   // The working tree starts readable, so the first check passes.
@@ -448,6 +449,136 @@ test("release authorization never re-offers a declined release", (t) => {
   assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
 });
 
+
+for (const variant of ["checked-out offer", "uncommitted approval", "advanced main"]) {
+  test("release authorization refuses a retry from " + variant, (t) => {
+    const h = releaseAuthorizationHarness(t, {
+      publishedReleases: defaultPublishedReleases(), authorizedTags: ["v1.14.0"]
+    });
+    const ref = "refs/heads/release-authorization/v1.15.0";
+    const initial = h.run();
+    assert.equal(initial.status, 0, initial.stderr);
+    const offer = gitRun(h.remotePath, "rev-parse", ref);
+    if (variant !== "checked-out offer") gitRun(h.work, "checkout", "main");
+    if (variant === "uncommitted approval") {
+      gitRun(h.work, "checkout", offer, "--", "unity-enrollment-policy.json", "docs/operations-facts.json");
+    }
+    if (variant === "advanced main") {
+      const seed = path.join(h.root, "seed");
+      gitRun(seed, "commit", "--allow-empty", "-m", "Advance main after checkout");
+      gitRun(seed, "push", "-q", "origin", "main");
+    }
+    fs.writeFileSync(h.events, "");
+    const retry = h.run();
+    assert.notEqual(retry.status, 0, retry.stdout);
+    assert.match(retry.stderr, /main/);
+    assert.doesNotMatch(retry.stdout, /already authorized/);
+    assert.doesNotMatch(fs.readFileSync(h.events, "utf8"), /gh pr create|gh workflow run/);
+    assert.equal(gitRun(h.remotePath, "rev-parse", ref), offer);
+  });
+}
+
+for (const stage of ["commit", "push", "PR creation"]) {
+  test("release authorization stops if main changes during " + stage, (t) => {
+    const h = releaseAuthorizationHarness(t, {
+      publishedReleases: defaultPublishedReleases(), authorizedTags: ["v1.14.0"],
+      advanceMainOnCreate: stage === "PR creation"
+    });
+    const seed = path.join(h.root, "seed");
+    gitRun(seed, "commit", "--allow-empty", "-m", "Advance main");
+    gitRun(seed, "push", "-q", "origin", "HEAD:refs/heads/advanced-main");
+    if (stage !== "PR creation") {
+      const hook = stage === "commit" ? path.join(h.work, ".git", "hooks", "post-commit")
+        : path.join(h.remotePath, "hooks", "post-receive");
+      writeExecutable(hook, '#!/bin/sh\ngit --git-dir="' + h.remotePath +
+        '" update-ref refs/heads/main refs/heads/advanced-main\n');
+    }
+    const result = h.run();
+    assert.equal(gitRun(h.remotePath, "rev-parse", "refs/heads/main"), gitRun(seed, "rev-parse", "HEAD"));
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /main/);
+    const events = fs.readFileSync(h.events, "utf8");
+    assert.equal(events.includes("gh pr create"), stage === "PR creation");
+    assert.doesNotMatch(events, /gh workflow run/);
+    const remote = authorizationBranchOnRemote(h, "release-authorization/v1.15.0");
+    assert.equal(Boolean(remote), stage !== "commit");
+  });
+}
+
+for (const variant of ["older tip", "unexpected commit", "extra parent commit"]) {
+  test(`release authorization preserves an existing branch with an ${variant}`, (t) => {
+    const h = releaseAuthorizationHarness(t, {
+      publishedReleases: defaultPublishedReleases(),
+      authorizedTags: ["v1.14.0"]
+    });
+    const branch = "release-authorization/v1.15.0";
+    const ref = `refs/heads/${branch}`;
+    let tip = h.shasByTag.get("v1.14.0");
+    if (variant !== "older tip") {
+      const seed = path.join(h.root, "seed");
+      if (variant === "extra parent commit") {
+        const first = h.run();
+        assert.equal(first.status, 0, first.stderr);
+        gitRun(h.work, "checkout", "main");
+        gitRun(seed, "fetch", "origin", ref);
+        gitRun(seed, "checkout", "--detach", "FETCH_HEAD");
+      }
+      gitRun(seed, "commit", "--allow-empty", "-m", "Different work");
+      tip = gitRun(seed, "rev-parse", "HEAD");
+      gitRun(seed, "push", "origin", `HEAD:${ref}`);
+    } else {
+      gitRun(h.work, "push", "origin", `${tip}:${ref}`);
+    }
+    fs.writeFileSync(h.events, "");
+    const result = h.run();
+    assert.equal(gitRun(h.remotePath, "rev-parse", ref), tip);
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.doesNotMatch(fs.readFileSync(h.events, "utf8"), /gh pr create|gh workflow run/);
+  });
+}
+
+for (const status of ["0", "1"]) {
+  test(`release authorization keeps changes during PR creation with exit code ${status} and stops CI`, (t) => {
+    const h = releaseAuthorizationHarness(t, {
+      publishedReleases: defaultPublishedReleases(),
+      authorizedTags: ["v1.14.0"],
+      advanceAuthorizationOnCreate: true,
+      prCreateStatus: status
+    });
+    const ref = "refs/heads/release-authorization/v1.15.0";
+    const result = h.run();
+    assert.notEqual(result.status, 0);
+    const events = fs.readFileSync(h.events, "utf8");
+    assert.match(events, /gh pr create/);
+    assert.doesNotMatch(events, /gh workflow run/);
+    assert.equal(gitRun(h.work, "log", "-1", "--format=%s"), "New work");
+    assert.equal(authorizationBranchOnRemote(h, ref), `${gitRun(h.work, "rev-parse", "HEAD")}\t${ref}`);
+    assert.match(result.stderr, status === "1" ? /Could not delete/ : /Cannot confirm the authorization branch tip/);
+  });
+}
+
+test("release authorization can retry an unchanged orphan without editing or deleting it", (t) => {
+  const h = releaseAuthorizationHarness(t, {
+    publishedReleases: defaultPublishedReleases(),
+    authorizedTags: ["v1.14.0"]
+  });
+  const ref = "refs/heads/release-authorization/v1.15.0";
+  const first = h.run();
+  assert.equal(first.status, 0, first.stderr);
+  const original = gitRun(h.remotePath, "rev-parse", ref);
+  gitRun(h.work, "checkout", "main");
+  fs.writeFileSync(h.events, "");
+  const retry = h.run();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(gitRun(h.remotePath, "rev-parse", ref), original);
+  assert.match(fs.readFileSync(h.events, "utf8"), /gh pr create/);
+  gitRun(h.work, "checkout", "main");
+  fs.writeFileSync(h.events, "");
+  const failed = h.run("", "", "1");
+  assert.match(fs.readFileSync(h.events, "utf8"), /gh pr create/);
+  assert.notEqual(failed.status, 0);
+  assert.equal(gitRun(h.remotePath, "rev-parse", ref), original);
+});
 
 test("release authorization removes its branch when pull request creation fails", (t) => {
   const harness = releaseAuthorizationHarness(t, {

@@ -56,5 +56,24 @@ Authorization still requires a protected merge.
   documentation checks. In a full checkout the tests reject the original
   stale record. Shallow CI checks both approvals. Authorization uses
   a full checkout to establish the latest tag.
+- A local retry replaced three branches that held other work. A failed
+  PR request also removed a change pushed during creation. No live
+  collision was found. Require an absent ref for creation and the exact
+  pushed commit for cleanup. Check the remote before PR creation and
+  again before requesting CI. Reuse a matching orphan without editing
+  or deleting it. Compare the raw commit except for the two timestamps.
+  The local tests use a bare remote. A branch can still move after
+  a check. Review the PR head and its checks before approval.
+- A retry from the unmerged offer reported that the release was
+  already authorized. Uncommitted policy and facts files did the same.
+  A stale checkout also recovered an offer and requested CI after
+  `main` advanced. Limit the job to protected `main`. Check the exact
+  policy and facts bytes against the base commit. Check that commit
+  on the remote before authorization, push, PR creation and CI dispatch.
+  Set the PR base to `main` explicitly.
+- Nine local checks failed before the fix. All 61 focused tests then
+  passed. The fixtures moved `main` during commit, push and PR creation.
+  A checkout hook damaged a synthetic policy to exercise the second
+  UTF-8 check without moving `main`.
 - Keep the existing operations guidance. Its requirement to synchronize
   live facts already covers this case. The regression checks enforce it.
