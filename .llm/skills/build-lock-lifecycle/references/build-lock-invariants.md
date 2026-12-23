@@ -30,6 +30,11 @@
   and CAS verification that the ID survived admission or backfill. Never infer
   a job from runner/API clock windows or names; missing, malformed, ambiguous,
   mismatched, or concurrently dropped evidence retains an active run.
+  Before selecting a job by runner, check the entire attempt list for
+  stable counts, complete pages, unique job IDs and matching run metadata.
+  Bind a caller only to the sole unfinished job on its runner. Require
+  `in_progress` even when a queued job already names that runner.
+  Another running job with a missing or ambiguous runner can hide a match.
 - Invalid or contradictory cleanup diagnostics never veto exact ownership
   cleanup; degrade their evidence conservatively, preserve capacity as unsafe,
   and fail only after the cleanup attempt.

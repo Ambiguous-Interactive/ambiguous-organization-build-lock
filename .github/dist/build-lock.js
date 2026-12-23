@@ -2109,16 +2109,27 @@ function isActiveRunStatus(status) {
   return ACTIVE_RUN_STATUSES.has(status || "");
 }
 
+const ATTEMPT_JOB_PAGE_SIZE = 100;
+const ATTEMPT_JOB_MAX_PAGES = 1000;
+
 async function getRunAttemptJobs(identity, authToken, options = {}) {
   const parsed = parseRepository(identity.repository);
   const jobs = [];
-  let totalCount = 0;
+  const ids = new Set();
+  let totalCount;
   let page = 1;
+  function inconsistent() {
+    console.log(
+      `::warning::Ignoring inconsistent workflow job list for ${identity.repository}/${identity.runId} ` +
+        "and retaining workflow-run status as the fail-closed fallback."
+    );
+    return null;
+  }
   do {
     const response = await api(
       "GET",
       `/repos/${parsed.owner}/${parsed.repo}/actions/runs/${encodeURIComponent(identity.runId)}` +
-        `/attempts/${encodeURIComponent(identity.runAttempt)}/jobs?filter=all&per_page=100&page=${page}`,
+        `/attempts/${encodeURIComponent(identity.runAttempt)}/jobs?filter=all&per_page=${ATTEMPT_JOB_PAGE_SIZE}&page=${page}`,
       undefined,
       authToken,
       options.apiOptions
@@ -2126,12 +2137,24 @@ async function getRunAttemptJobs(identity, authToken, options = {}) {
     if (!response || !Array.isArray(response.jobs) || !Number.isInteger(response.total_count)) {
       throw new Error(`Malformed workflow jobs response for ${identity.repository}/${identity.runId}.`);
     }
-    totalCount = response.total_count;
-    jobs.push(...response.jobs);
-    page++;
-    if (page > 1000) {
-      throw new Error(`Workflow jobs response for ${identity.repository}/${identity.runId} exceeded pagination limits.`);
+    // A missing row or a repeated page can hide another job on this
+    // runner. Validate the whole attempt before filtering by runner.
+    totalCount ??= response.total_count;
+    if (totalCount < 0 || totalCount > ATTEMPT_JOB_PAGE_SIZE * ATTEMPT_JOB_MAX_PAGES ||
+        response.total_count !== totalCount ||
+        response.jobs.length !== Math.min(ATTEMPT_JOB_PAGE_SIZE, totalCount - jobs.length)) {
+      return inconsistent();
     }
+    for (const job of response.jobs) {
+      const id = positiveDecimal(job?.id);
+      if (!id || ids.has(id) || !matchesJobRun(job, identity) ||
+          (job.runner_name != null && typeof job.runner_name !== "string")) {
+        return inconsistent();
+      }
+      ids.add(id);
+      jobs.push(job);
+    }
+    page++;
   } while (jobs.length < totalCount);
   return jobs;
 }
@@ -2182,7 +2205,7 @@ async function resolveCurrentJob(identity, authToken, options = {}) {
     !authToken ||
     !/^[1-9][0-9]*$/.test(identity.runId || "") ||
     !/^[1-9][0-9]*$/.test(identity.runAttempt || "") ||
-    !identity.runnerId
+    typeof identity.runnerId !== "string" || !identity.runnerId || identity.runnerId !== identity.runnerId.trim()
   ) {
     console.log(
       "::warning::Cannot record the current numeric Actions job ID; github-token, run identity, and runner-id are required. " +
@@ -2202,18 +2225,26 @@ async function resolveCurrentJob(identity, authToken, options = {}) {
     return unresolved;
   }
 
-  const matchingJobs = jobs.filter(
-    (job) => job && job.runner_name === identity.runnerId && isActiveRunStatus(job.status)
-  );
-  if (matchingJobs.length !== 1 || !positiveDecimal(matchingJobs[0].id) || !matchesJobRun(matchingJobs[0], identity)) {
+  if (!jobs) return unresolved;
+  // Aliases can make a binding ambiguous but cannot prove it. An unnamed
+  // job can also be the caller unless it is still waiting or has finished.
+  const runnerKey = identity.runnerId.toLowerCase();
+  const candidates = jobs.filter((job) => {
+    if (job.status === "completed") return false;
+    const runner = job.runner_name?.trim();
+    if (!runner) return job.status === "in_progress" || !isActiveRunStatus(job.status);
+    return runner.toLowerCase() === runnerKey;
+  });
+  const current = candidates[0];
+  if (candidates.length !== 1 || current.runner_name !== identity.runnerId || current.status !== "in_progress") {
     console.log(
       `::warning::Current numeric Actions job lookup for ${identity.repository}/${identity.runId} found ` +
-        `${matchingJobs.length} active jobs on runner ${identity.runnerId}; the central reaper will retain this ` +
-        "identity while its workflow run remains active."
+        `${candidates.length} unfinished jobs that may be on runner ${identity.runnerId}. ` +
+        "Cannot identify one job in progress. The central reaper will retain this identity while its run is active."
     );
     return unresolved;
   }
-  return { jobId: String(matchingJobs[0].id), runnerWaitMs: jobRunnerWaitMs(matchingJobs[0]) };
+  return { jobId: String(current.id), runnerWaitMs: jobRunnerWaitMs(current) };
 }
 
 async function getRunStatus({ repository, runId, runAttempt }, authToken, options = {}) {
@@ -2327,19 +2358,17 @@ async function getIdentityJobStatus(identity, observedAt, authToken, options = {
     throw error;
   }
 
-  // A malformed ID on this runner may hide another row for the recorded job.
-  const runnerJobs = jobs.filter((job) => job && job.runner_name === identity.runnerId);
-  const matchingJobs = runnerJobs.filter((job) => positiveDecimal(job.id) === identity.jobId);
-  if (matchingJobs.length !== 1 || runnerJobs.some((job) => !positiveDecimal(job.id) || !matchesJobRun(job, identity))) {
+  if (!jobs) return { known: false, status: "", conclusion: "", jobId: "" };
+  const job = jobs.find((row) => row.runner_name === identity.runnerId && positiveDecimal(row.id) === identity.jobId);
+  if (!job) {
     console.log(
       `::warning::Exact holder-job lookup for ${identity.repository}/${identity.runId} found ` +
-        `${matchingJobs.length} jobs with ID ${identity.jobId} on runner ${identity.runnerId}; ` +
-        `retaining workflow-run status as the fail-closed fallback.`
+        `0 jobs with ID ${identity.jobId} on runner ${identity.runnerId}. ` +
+        "Retaining workflow-run status as the fail-closed fallback."
     );
     return { known: false, status: "", conclusion: "", jobId: "" };
   }
 
-  const job = matchingJobs[0];
   const status = job.status;
   if (!isActiveRunStatus(status) && status !== "completed") {
     const reason = !status ? "a missing status"

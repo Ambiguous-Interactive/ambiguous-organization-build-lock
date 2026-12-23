@@ -2263,7 +2263,7 @@ test("exact holder-job lookup retains holders and queue entries with invalid pro
     {
       name: "a list cannot prove a job ID",
       job: { id: [31], runner_name: "runner-a", status: "completed" },
-      warning: /found 0 jobs/
+      warning: /inconsistent workflow job list/
     },
     { name: "missing status", job: { id: 31, runner_name: "runner-a" }, warning: /missing status/ },
     {
@@ -2446,7 +2446,7 @@ test("current job lookup records no job and no runner wait without a unique acti
     }), async (logs) => {
       const resolved = await resolveCurrentJob(identity, "github-token");
       assert.deepEqual(resolved, { jobId: "", runnerWaitMs: "" });
-      assert.match(logs.join("\n"), /found 2 active jobs/);
+      assert.match(logs.join("\n"), id === 52 ? /found 2 unfinished jobs/ : /inconsistent workflow job list/);
     });
   }
 });
@@ -2469,6 +2469,147 @@ test("exact job completion requires distinct, valid same-runner job IDs", async 
   }
 });
 
+
+test("a caller must be the only unfinished job on the runner and already in progress", async () => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  const current = { id: 41, runner_name: "runner-a", status: "in_progress" };
+  for (const status of ["queued", "waiting", "requested", "pending", "unknown", ["in_progress"], null]) {
+    const other = { id: 42, runner_name: "runner-a", status };
+    for (const jobs of [[other], [other, current]]) {
+      await withMockedFetch(async () => jsonResponse(200, { total_count: jobs.length, jobs }), async () => {
+        assert.deepEqual(await resolveCurrentJob(identity, "consumer"),
+          { jobId: "", runnerWaitMs: "" }, JSON.stringify(jobs));
+      });
+    }
+  }
+});
+
+test("ambiguous runner assignments cannot retire a live holder or waiter through a completed sibling", async (t) => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  const candidate = {
+    id: 41, runner_name: "runner-a", status: "in_progress",
+    created_at: "2026-06-05T23:59:30Z", started_at: "2026-06-05T23:59:31Z"
+  };
+  const unresolved = { jobId: "", runnerWaitMs: "" };
+  for (const [name, fields] of [
+    ["padded name", { runner_name: " runner-a " }],
+    ["case alias", { runner_name: "RUNNER-A" }],
+    ["padded queued alias", { runner_name: "\tRunner-A ", status: "queued" }],
+    ["null name", { runner_name: null }],
+    ["missing name", {}],
+    ["empty name", { runner_name: "" }],
+    ["blank name", { runner_name: " \t" }],
+    ["unknown status without a name", { runner_name: null, status: "unknown" }],
+    ["missing status without a name", { status: undefined }],
+    ["invalid status without a name", { status: ["queued"] }]
+  ]) {
+    await t.test(name, async () => {
+      const sibling = { id: 42, status: "in_progress", ...fields };
+      let jobs = [sibling];
+      await withMockedFetch(async (url) => jsonResponse(200, new URL(url).pathname.endsWith("/jobs")
+        ? { total_count: jobs.length, jobs } : { id: 123, status: "in_progress", run_attempt: 1 }), async () => {
+        assert.deepEqual(await resolveCurrentJob(identity, "consumer"), unresolved);
+        jobs = [candidate, sibling];
+        const resolved = await resolveCurrentJob(identity, "consumer");
+        const holder = { ...identity };
+        if (resolved.jobId) holder.jobId = resolved.jobId;
+        const { acquiredAt: _acquiredAt, expiresAt: _expiresAt, ...entry } = holder;
+
+        // Only the next snapshot reveals that job 42 is running on this runner.
+        jobs = [{ ...candidate, status: "completed" }, { id: 42, runner_name: "runner-a", status: "in_progress" }];
+        const stale = await evaluateStale(holder, "reader");
+        const finished = await queueEntryIsFinished(entry, "reader");
+        assert.deepEqual([resolved, stale.stale, finished], [unresolved, false, false]);
+      });
+    });
+  }
+});
+
+test("unassigned waiting jobs, skipped jobs and other named runners allow an exact binding", async () => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  const jobs = [
+    { id: 41, runner_name: "runner-a", status: "in_progress" },
+    { id: 42, runner_name: null, status: "queued" },
+    { id: 43, status: "waiting" },
+    { id: 44, runner_name: "", status: "pending" },
+    { id: 45, runner_name: null, status: "requested" },
+    { id: 46, runner_name: null, status: "completed", conclusion: "skipped" },
+    { id: 47, runner_name: "runner-b", status: "in_progress" },
+    { id: 48, runner_name: "GitHub Actions 3", status: "in_progress" }
+  ];
+  await withMockedFetch(async (url) => jsonResponse(200, new URL(url).pathname.endsWith("/jobs")
+    ? { total_count: jobs.length, jobs } : { id: 123, status: "in_progress", run_attempt: 1 }), async () => {
+    const { jobId } = await resolveCurrentJob(identity, "consumer");
+    assert.equal(jobId, "41");
+    jobs[0].status = "completed";
+    jobs[1].status = "in_progress";
+    // A later uncertain assignment does not invalidate an already proven exact ID.
+    const holder = { ...identity, jobId };
+    const { acquiredAt: _acquiredAt, expiresAt: _expiresAt, ...entry } = holder;
+    assert.equal((await evaluateStale(holder, "reader")).stale, true);
+    assert.equal(await queueEntryIsFinished(entry, "reader"), true);
+  });
+});
+
+test("only a complete attempt job list can bind or retire an exact job", async (t) => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  const holder = { ...identity, jobId: "41" };
+  const { acquiredAt: _acquiredAt, expiresAt: _expiresAt, ...entry } = holder;
+  const sibling = (id) => ({ id, status: "queued", runner_name: null });
+  const target = {
+    id: 41, runner_name: "runner-a", run_id: 123, run_attempt: 1,
+    created_at: "2026-06-05T23:59:30Z", started_at: "2026-06-05T23:59:31Z"
+  };
+  const first = [target, ...Array.from({ length: 99 }, (_, i) => sibling(i + 42))];
+  const last = sibling(141);
+  const run = "/repos/owner/repo/actions/runs/123";
+  const page = (n) => run + "/attempts/1/jobs?filter=all&per_page=100&page=" + n;
+  for (const [name, pages, trusted = false] of [
+    ["one job", [[1, [target]]], true],
+    ["one full page", [[100, first]], true],
+    ["two complete pages", [[101, first], [101, [last]]], true],
+    ["target on second page", [[101, [last, ...first.slice(1)]], [101, [target]]], true],
+    ["negative count", [[-1, [target]]]],
+    ["count below page size", [[0, [target]]]],
+    ["unsafe count", [[Number.MAX_SAFE_INTEGER + 1, [target]]]],
+    ["beyond page budget", [[100001, first]]],
+    ["short first page", [[101, [target]]]],
+    ["oversized page", [[101, [...first, last]]]],
+    ["empty next page", [[101, first], [101, []]]],
+    ["shrinking count", [[102, first], [101, [last]]]],
+    ["growing count", [[101, first], [102, [last, sibling(142)]]]],
+    ["repeated sibling on next page", [[101, first], [101, [sibling("42")]]]],
+    ["same ID on another runner", [[2, [target, { ...sibling("41"), runner_name: "runner-b" }]]]],
+    ["invalid sibling ID", [[2, [target, sibling([41])]]]],
+    ["invalid runner field", [[2, [target, { ...last, runner_name: ["runner-a"] }]]]],
+    ["wrong sibling attempt", [[2, [target, { ...last, run_attempt: 2 }]]]]
+  ]) {
+    await t.test(name, async () => {
+      const requests = [];
+      let current = true;
+      await withMockedFetch(async (url, request) => {
+        const { pathname, search, searchParams } = new URL(url);
+        requests.push(request.method + " " + pathname + search);
+        if (pathname === run) return jsonResponse(200, { id: 123, status: "in_progress", run_attempt: 1 });
+        const data = pages[Number(searchParams.get("page")) - 1];
+        if (!data) return jsonResponse(422, { message: "unexpected page" });
+        const jobs = data[1].map((job) => job === target
+          ? { ...job, status: current ? "in_progress" : "completed" } : job);
+        return jsonResponse(200, { total_count: data[0], jobs });
+      }, async (logs) => {
+        const resolved = await resolveCurrentJob(identity, "consumer");
+        current = false;
+        const stale = await evaluateStale(holder, "reader");
+        const finished = await queueEntryIsFinished(entry, "reader");
+        const paths = pages.map((_, i) => page(i + 1));
+        assert.deepEqual(requests, [...paths, run, ...paths, run, ...paths].map((path) => "GET " + path));
+        assert.deepEqual([resolved.jobId, resolved.runnerWaitMs, stale.stale, finished],
+          trusted ? ["41", "1000", true, true] : ["", "", false, false]);
+        if (!trusted) assert.match(logs.join("\n"), /inconsistent workflow job list/);
+      });
+    });
+  }
+});
 
 test("exact holder-job lookup rejects missing Actions read permission", async () => {
   const holder = {

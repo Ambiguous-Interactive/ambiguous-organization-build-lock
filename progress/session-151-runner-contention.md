@@ -78,6 +78,43 @@ requested a runner at 05:22:40 and started at 05:32:01.
 Both ran on ELI. Creation order can differ from start order. The job
 records do not show when every GitHub scheduling constraint cleared.
 
+## Validate the list before an early scan
+
+An early scan can reach a workflow while it still has active jobs.
+A synthetic response with a completed row and a total count of zero
+previously let the reaper remove a holder and waiter. A duplicate job ID
+on a different runner also passed. Acquisition could bind either list
+to the caller. These are reproduced failure modes. The timing data does
+not show that either one caused a past incident.
+
+Require a stable count, full pages except the last, distinct valid job IDs
+and consistent run metadata. Check before selecting by runner. An assignment
+can also appear before a job starts. Acquire now requires one unfinished
+job on that runner with status `in_progress`. A pending job alone or a
+sibling with unknown status cannot identify the caller. Keep workflow
+status as the fallback when job evidence is inconsistent.
+
+- Thirteen inconsistent list cases failed the original test. Four complete
+  lists passed, including a target on the second page. Additional cases
+  exposed an invalid runner field and the premature binding of queued jobs.
+- Read 89 of 105 sampled run attempts, including 64 retries. Sixteen
+  returned HTTP 404. The 89 lists contained 688 rows. Each fit on one page.
+  Keep IDs, status and start and creation times. Replace runner names
+  with categories. Omit conclusions and completion times. Replay 143
+  completed licensed jobs one at a time. Set only the target status to
+  `in_progress` and simulate a still-active run. All 143 matched their
+  saved ID and stayed held. Restoring the recorded completion let the
+  reaper recognize each finished job. Only fixtures exercised multiple pages.
+- Independent review reproduced two running rows where one had no runner
+  or a padded name. The first snapshot could bind the wrong job. A later
+  snapshot could then remove a live holder. Reject ambiguous assignments
+  at acquisition. Keep unassigned queued jobs distinct.
+- Of 103 missing job IDs in the broader study, five benchmarks omitted
+  the lookup token. Another 85 build jobs lacked Actions read permission.
+  Three old runs were unavailable. Seven other lookups found no active
+  job. Three returned HTTP 502. Never guess a job from timing in those cases.
+  Keep the membership checks in the lifecycle reference.
+
 ## Decision and checks
 
 The first queue write already uses a token with write access to this

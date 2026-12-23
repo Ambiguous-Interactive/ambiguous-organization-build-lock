@@ -873,8 +873,12 @@ run has completed, when its recorded numeric job ID is terminal, or when the
 lease has expired and the run cannot be proven active. It never infers a matrix
 job from runner timestamps: API and runner clocks can disagree, and sequential
 matrix legs can share one runner. If an active run's holder has no exact numeric
-job ID, the reaper retains it until run-level evidence becomes conclusive. The
-central reaper alone evaluates staleness. Acquire treats every observed holder
+job ID, the reaper retains it until run-level evidence becomes conclusive.
+Both acquisition and reaping require a complete job list for the attempt.
+A changing count, incomplete page, repeated ID or conflicting run identity
+prevents the list from proving a job ID or completion. Only one unfinished
+job can match the runner at acquisition. Its status must be `in_progress`.
+The central reaper alone evaluates staleness. Acquire treats every observed holder
 and queued entry as live until the reaper has reconciled it.
 
 Under schema 4 and 5, stale holders are quarantined instead of freed. A queued job
