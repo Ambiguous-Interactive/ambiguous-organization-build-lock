@@ -76,6 +76,7 @@ const STATE_BRANCH = "lock-state";
 // consumer repository may run, and it never takes a write credential.
 const STATUS_OPERATION = "status";
 const REAP_WORKFLOW_FILE = "reap-stale-locks.yml";
+const REAP_REQUEST_LIMIT_MS = 3000;
 // Temporary compatibility fallback only. The dedicated reader App token covers
 // every repository on its selected-repository installation, so new consumers do
 // not require a code release here.
@@ -460,6 +461,9 @@ function createGitHubAppAuth({
 
   return {
     renewable: true,
+    getCachedToken() {
+      return cachedToken && now() < cachedToken.expiresAt ? cachedToken.value : null;
+    },
     async getToken(options = {}) {
       throwIfAborted(options.signal);
       if (cachedToken && now() + APP_TOKEN_REFRESH_MS < cachedToken.expiresAt) {
@@ -518,7 +522,7 @@ function readerCredential(owner) {
     }
     if (!appId) {
       throw new Error(
-        "The scheduled reaper requires dedicated reader App credentials or the temporary broad writer App compatibility fallback."
+        "The central reaper requires dedicated reader App credentials or the temporary broad writer App compatibility fallback."
       );
     }
     console.log(
@@ -596,10 +600,10 @@ function authorizeCaller({
     throw new Error("The lock repository ID is not authorized.");
   }
   if (mode === "reap" && repository !== LOCK_REPOSITORY && operation !== STATUS_OPERATION) {
-    throw new Error("Only the lock repository may run the scheduled reaper.");
+    throw new Error("Only the lock repository may run the central reaper.");
   }
   if (mode !== "reap" && repository === LOCK_REPOSITORY && !centralCanaryCaller(mode)) {
-    throw new Error("The lock repository is authorized only for the scheduled reaper or the protected native canary.");
+    throw new Error("The lock repository is authorized only for the central reaper or the protected native canary.");
   }
   return { ownerId, repositoryId, repository };
 }
@@ -1145,6 +1149,7 @@ async function fetchApi(method, path, body, authToken, options = {}) {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: options.redirect,
     signal: options.signal
   });
 
@@ -2181,7 +2186,7 @@ async function resolveCurrentJob(identity, authToken, options = {}) {
   ) {
     console.log(
       "::warning::Cannot record the current numeric Actions job ID; github-token, run identity, and runner-id are required. " +
-        "The scheduled reaper will retain this identity while its workflow run remains active."
+        "The central reaper will retain this identity while its workflow run remains active."
     );
     return unresolved;
   }
@@ -2192,7 +2197,7 @@ async function resolveCurrentJob(identity, authToken, options = {}) {
   } catch (error) {
     console.log(
       `::warning::Cannot record the current numeric Actions job ID for ${identity.repository}/${identity.runId} ` +
-        `(${oneLine(error.message)}); the scheduled reaper will retain this identity while its workflow run remains active.`
+        `(${oneLine(error.message)}); the central reaper will retain this identity while its workflow run remains active.`
     );
     return unresolved;
   }
@@ -2203,7 +2208,7 @@ async function resolveCurrentJob(identity, authToken, options = {}) {
   if (matchingJobs.length !== 1 || !positiveDecimal(matchingJobs[0].id) || !matchesJobRun(matchingJobs[0], identity)) {
     console.log(
       `::warning::Current numeric Actions job lookup for ${identity.repository}/${identity.runId} found ` +
-        `${matchingJobs.length} active jobs on runner ${identity.runnerId}; the scheduled reaper will retain this ` +
+        `${matchingJobs.length} active jobs on runner ${identity.runnerId}; the central reaper will retain this ` +
         "identity while its workflow run remains active."
     );
     return unresolved;
@@ -3330,6 +3335,41 @@ function activeIncidentAdmissionMessage(lockName, incident, options = {}) {
   );
 }
 
+// A new job on the same runner can arrive long before the next scheduled
+// scan. Only the central reaper can check whether the older job finished.
+// Send one hint inside the normal poll delay. A lost reply must not cause a
+// retry or change admission. No runner, job or repository data is sent.
+async function requestRunnerReap(config, pollEndsAt, cancellation) {
+  const now = Date.now();
+  const deadlineAt = Math.min(pollEndsAt, now + REAP_REQUEST_LIMIT_MS);
+  if (now >= deadlineAt) {
+    return;
+  }
+  throwIfCancellation(cancellation);
+  const signal = AbortSignal.any([
+    cancellation.abortController.signal, AbortSignal.timeout(deadlineAt - now)
+  ]);
+  let accepted = false;
+  try {
+    // A cancelled refresh here could consume the first cancellation cleanup pass.
+    // Use the current writer token without starting or joining a refresh.
+    const token = typeof config.token === "string" ? config.token : config.token?.getCachedToken?.();
+    if (token && !signal.aborted && Date.now() < deadlineAt) {
+      const { response } = await fetchApi(
+        "POST", `/repos/${LOCK_REPOSITORY}/dispatches`,
+        { event_type: "build-lock-runner-blocked" }, token, { signal, redirect: "error" }
+      );
+      accepted = response.status === 204;
+    }
+  } catch {
+    // A request failure or timeout leaves the scheduled path in charge.
+  }
+  throwIfCancellation(cancellation);
+  console.log(accepted
+    ? "GitHub accepted an early reaper request for a busy runner. Waiting for lock state."
+    : "::warning::Early reaper request unconfirmed. Waiting for normal lock reconciliation.");
+}
+
 async function acquire(config) {
   validateLockName(config.lockName);
   const identity = currentIdentity(config);
@@ -3356,6 +3396,7 @@ async function acquire(config) {
     let quarantineRecovered = false;
     let lastObservation = null;
     let lastBlocker = null;
+    let requestedRunnerReap = false;
     let authFailureSince = null;
     let lastPrHeadCheckAt = 0;
     let lockStateMayNeedCleanup = false;
@@ -3366,7 +3407,7 @@ async function acquire(config) {
     const runnerWaitMs = currentJob.runnerWaitMs;
     if (currentJob.jobId) {
       identity.jobId = currentJob.jobId;
-      console.log(`Recorded exact Actions job ID ${identity.jobId} for scheduled stale-state verification.`);
+      console.log(`Recorded exact Actions job ID ${identity.jobId} for central stale-state verification.`);
     }
     console.log(
       `GitHub runner wait before this step: ${runnerWaitMs === "" ? "unmeasured" : `${runnerWaitMs} ms`}. ` +
@@ -3684,13 +3725,13 @@ async function acquire(config) {
           }
         }
         // Consumer credentials are deliberately unable to inspect Actions state in
-        // other repositories. Only the scheduled reaper may decide that a holder or
+        // other repositories. Only the central reaper may decide that a holder or
         // queue entry is stale. Until it does, acquire treats every observed entry as
         // live and therefore fails closed if the reaper is unavailable.
         const staleness = new Map(
           state.holders.map((holder) => [
             holder.holderId,
-            { stale: false, reason: "awaiting scheduled reaper; consumer status reads are disabled" }
+            { stale: false, reason: "awaiting central reaper; consumer status reads are disabled" }
           ])
         );
         const myHolder = state.holders.find((holder) => holder.holderId === identity.holderId);
@@ -3698,7 +3739,7 @@ async function acquire(config) {
           if (identityIsNewerOrThrow(myHolder, identity, "Holder")) {
             throw new Error(
               `Holder ${identity.holderId} belongs to an earlier run attempt; ` +
-                "the scheduled reaper must reconcile it before a rerun can acquire."
+                "the central reaper must reconcile it before a rerun can acquire."
             );
           }
         }
@@ -3983,7 +4024,15 @@ async function acquire(config) {
 
         const pollNow = Date.now();
         const pollDelayMs = acquirePollDelayMs(config.pollSeconds * 1000, reservations, pollNow);
-        await sleep(boundedRetryDelayMs(pollDelayMs, deadline, pollNow), { signal: apiOptions.signal });
+        let delay = boundedRetryDelayMs(pollDelayMs, deadline, pollNow);
+        if (!requestedRunnerReap && runnerSerialization && config.lockRepository === LOCK_REPOSITORY &&
+            freshHolders.some((holder) => holder.runnerId === identity.runnerId)) {
+          requestedRunnerReap = true;
+          const pollEndsAt = pollNow + delay;
+          await requestRunnerReap(config, pollEndsAt, cancellation);
+          delay = boundedRetryDelayMs(delay, pollEndsAt);
+        }
+        await sleep(delay, { signal: apiOptions.signal });
       } catch (error) {
         if (isCancellationError(error, cancellation)) {
           throw error;
@@ -4340,7 +4389,7 @@ async function runPostCleanup() {
 
 function reapDeadlineError(phase) {
   const error = new Error(
-    `Scheduled reaper ${phase} deadline elapsed; unverified lock entries were retained fail-closed.`
+    `Central reaper ${phase} deadline elapsed; unverified lock entries were retained fail-closed.`
   );
   error.code = "REAP_DEADLINE_ELAPSED";
   return error;
@@ -4433,7 +4482,7 @@ async function reapCapacity(config, snapshot, expiredCooldowns, scanApiOptions, 
 
   async function checkpoint(holder, reason) {
     const reservation = holder && schemaVersion >= 4
-      ? normalizeReservation(reservationFromHolder(holder, "quarantine", `scheduled stale reaping: ${reason}`))
+      ? normalizeReservation(reservationFromHolder(holder, "quarantine", `central stale reaping: ${reason}`))
       : null;
     const expired = lastCheckpoint ? [] : expiredCooldowns;
     function apply(current) {

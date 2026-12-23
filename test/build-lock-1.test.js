@@ -860,7 +860,7 @@ test("only reviewed main native canary jobs can use the central repository lock"
         if (accepted) {
           assert.equal(authorize().repository, central);
         } else {
-          assert.throws(authorize, /scheduled reaper or the protected native canary/);
+          assert.throws(authorize, /central reaper or the protected native canary/);
         }
       });
     });
@@ -888,7 +888,7 @@ test("authorization separates lock-repository reaping from consumer lock operati
         lockRepository: "Ambiguous-Interactive/ambiguous-organization-build-lock",
         mode: "acquire"
       }),
-      /only for the scheduled reaper/
+      /only for the central reaper/
     );
   });
   await withActionEnv(authorizedConsumerEnv, () => {
@@ -2916,7 +2916,7 @@ test("acquire timeout includes holder context and cleans this run queue entry", 
                     leaseMinutes: 240,
                     pollSeconds: 1
                   }),
-                /holder=`other\/repo:999:perf-benchmarks:editmode`.*queue-position=1.*reason=`awaiting scheduled reaper/
+                /holder=`other\/repo:999:perf-benchmarks:editmode`.*queue-position=1.*reason=`awaiting central reaper/
               );
 
               assert.match(logs.join("\n"), /Build-lock cleanup after timeout: queue-cleaned/);

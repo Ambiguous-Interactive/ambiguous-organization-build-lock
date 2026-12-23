@@ -11,9 +11,14 @@
 - Holder and queue cleanup targets the caller's exact logical identity.
 - A newer run attempt cannot be deleted by an older attempt.
 - Schema versions newer than the client fail closed.
-- Stale ownership is handled by the scheduled reaper, not opportunistic
-  admission.
-- Scheduled reaping evaluates and checkpoints capacity-critical ownership
+- Only the central reaper checks stale ownership. After a queue entry
+  exists, a job blocked by a holder on its own runner may ask once for
+  an earlier scan. Use only a cached, unexpired token. Never start or
+  join a refresh for the request. Keep it inside one poll. Do not attach
+  client data, follow redirects, retry dispatch or infer admission.
+  Keep dispatch concurrency separate from scheduled scans. The delivery
+  audit must continue to measure scheduled runs only.
+- Central reaping evaluates and checkpoints capacity-critical ownership
   before routine queue cleanup. Save each proven holder change before the
   next lookup. Continue with the remaining original versions in the same scan.
   Missing or unrecognized run status cannot prove terminal ownership.

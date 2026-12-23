@@ -81,7 +81,7 @@ outputs:
   attempts:
     description: Poll iterations in the acquire wait loop.
   stale-recovered:
-    description: Compatibility output; always false because only the scheduled reaper handles stale holders.
+    description: Always false. Only the central reaper handles stale holders.
   quarantine-recovered:
     description: "true when this acquire atomically reclaimed a quarantine on the same physical runner."
   admission-result:

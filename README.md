@@ -474,14 +474,14 @@ upgrades one-way so a temporary configuration outage cannot disable it.
 Every schema may also carry an optional numeric `jobId`. Acquire records it
 only when the Actions API identifies exactly one active job on the declared
 physical runner. Older clients preserve safety if they omit or drop this
-optional field: while the workflow run remains active, the scheduled reaper
+optional field: while the workflow run remains active, the central reaper
 retains any holder or queue entry whose exact numeric job ID is unavailable.
 
 Schema 4 adds `reservations`. Confirmed resource cleanup creates a cooldown;
 unknown cleanup creates a non-expiring quarantine. Both consume capacity.
 Cooldowns expire automatically. A queued job may atomically reclaim a
 quarantine only on the same physical runner, preserving return-at-start
-recovery. Stale holders, post-action cleanup, and scheduled reaping become
+recovery. Stale holders, post-action cleanup, and central reaping become
 quarantines because those paths cannot prove the external activation was
 returned. Once schema 4 exists, configuration cannot downgrade lifecycle
 protection.
@@ -577,7 +577,8 @@ use mints a token restricted to the operation and repositories: the reaper
 requests Actions/Metadata, hosted runner preflights request runner inventory,
 and the central policy audit requests Contents for exact registered commits.
 Acquire and release never read cross-repository Actions state; an unreaped
-holder remains authoritative and admission fails closed.
+holder remains authoritative and admission fails closed. An acquire can ask
+the central reaper for an earlier scan with the existing writer token.
 
 The code retains a compatibility fallback that can mint an Actions/Metadata
 token from a legacy broad writer installation when reader credentials are
@@ -652,18 +653,22 @@ state an operator acts on, and the run names the same drift.
 
 ## Transient Auth Failures
 
-GitHub intermittently rejects valid tokens with `401 Bad credentials` (auth
-replica lag); GitHub's guidance is to retry after a short delay. All API calls
-therefore treat 401 as retryable within the standard backoff budget
+GitHub sometimes rejects valid tokens with `401 Bad credentials` due to auth
+replica lag. The shared build-lock API client retries 401 responses within
+the standard backoff budget
 (`BUILD_LOCK_API_MAX_ATTEMPTS`, `BUILD_LOCK_API_RETRY_BASE_MS`,
-`BUILD_LOCK_API_RETRY_MAX_MS`), and the acquire wait loop additionally keeps
-polling through 401s under a consecutive-failure grace window
+`BUILD_LOCK_API_RETRY_MAX_MS`). The acquire wait loop also keeps polling
+through 401s under a consecutive-failure grace window
 (`BUILD_LOCK_AUTH_GRACE_MS`, default 5 minutes; `0` restores fail-fast).
 Genuinely bad credentials still fail once the grace window is exhausted, and
 the holder-status poll continues to treat post-retry 401s as "status unknown"
 governed by the holder lease. On the release path the same 401 retries are
 bounded by that step's wall-clock deadline instead of the attempt ceiling; see
 [Release Retry Budget](#release-retry-budget).
+
+The optional [early reaper request](#stale-recovery) bypasses this retry
+policy. It uses the cached writer token only if it has not expired.
+It never refreshes the token or retries the request, even after a 401.
 
 Minting the GitHub App installation token is itself an API call, on its own small
 retry budget nested inside the call it serves. That budget is a fast inner loop,
@@ -825,6 +830,19 @@ keep the raw failure, and no such claim is made for either.
 
 ## Stale Recovery
 
+After joining the queue, a job that finds a holder on its own physical
+runner can request an early scan. It sends at most one
+`build-lock-runner-blocked` repository dispatch to this repository.
+The event carries no client data.
+The action uses at most three seconds of the current poll interval, within
+the acquire deadline. GitHub can reject, delay or drop the request. The
+job still waits for a state change. Only the central reaper checks other
+jobs. A terminal holder still enters quarantine on schema 5.
+
+This request cannot change how GitHub assigns runners before the action
+starts. Compare `runner-wait-ms` with `wait-ms` to locate the delay.
+Existing pins keep their previous behavior until consumers update.
+
 The `Reap stale build locks` workflow requests reaping every five minutes with
 cron `*/5 * * * *`; GitHub schedule delivery is best effort, not a guaranteed
 five-minute recovery cadence. The independent `Reaper delivery audit` requests
@@ -836,7 +854,8 @@ code says what the conclusion means; a conclusion the run cannot publish fails
 the run instead. The reason that keeps the run green also reaches the
 annotations tab as one warning naming the reason code, the thresholds, the alert
 issue, and the scheduled run when it has one. Scheduled/manual
-reaping uses a stable group with `cancel-in-progress: false`; proof-bearing
+reaping uses a stable group with `cancel-in-progress: false`. Early requests
+use their own group so they cannot replace a pending schedule. Proof-bearing
 recovery uses a separate workflow with no automatic concurrency cancellation.
 A new schedule cannot cancel running or pending recovery; concurrent state
 attempts remain inside the existing compare-and-swap retry contract. Before
@@ -855,12 +874,12 @@ lease has expired and the run cannot be proven active. It never infers a matrix
 job from runner timestamps: API and runner clocks can disagree, and sequential
 matrix legs can share one runner. If an active run's holder has no exact numeric
 job ID, the reaper retains it until run-level evidence becomes conclusive. The
-scheduled reaper alone evaluates staleness; acquire treats every observed holder
+central reaper alone evaluates staleness. Acquire treats every observed holder
 and queued entry as live until the reaper has reconciled it.
 
 Under schema 4 and 5, stale holders are quarantined instead of freed. A queued job
 on the same physical runner reclaims a quarantine first (return-at-start), which is
-the strongest recovery because it actually returns the seat. Under **schema 5** (account health enabled) the scheduled reaper also
+the strongest recovery because it actually returns the seat. Under **schema 5** (account health enabled) the central reaper also
 **auto-recovers a quarantine** once it confirms the owning run is terminal and the
 reservation has aged past the lease: it converts the quarantine to a cooldown so
 capacity is not pinned indefinitely (notably for quarantines tied to ephemeral
@@ -917,7 +936,7 @@ The audit never writes lock state and never relaxes the exact-ID portal proof
 that recovery requires.
 
 `stale-recovered` remains in the versioned output contract but is always false:
-consumer acquire no longer replaces stale holders. The scheduled reaper is the
+consumer acquire no longer replaces stale holders. The central reaper is the
 sole authority for cross-repository run observation and stale-state transitions.
 
 ## Dependabot Auto-Merge

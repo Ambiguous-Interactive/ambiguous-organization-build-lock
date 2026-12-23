@@ -569,7 +569,7 @@ full reviewed build-lock commit and choose one platform. The native job
 requires that exact commit. A hosted preflight checks runner access before
 the native job enters the queue. The lock runtime admits the two native
 jobs and the release-only hosted fallback for this protected workflow.
-The scheduled reaper reads evidence for central holders with its own
+The central reaper reads evidence for central holders with its own
 repository token and uses the reader App for consumer holders.
 
 The macOS canary verifies the signed Unity 6000.5.2f1 Hub executable at the
@@ -788,18 +788,29 @@ After any cancellation:
 
 ## Monitoring and drift
 
-The scheduled reaper confirms terminal workflow runs and applies schema-5
+The central reaper confirms terminal workflow runs and applies schema-5
 recovery semantics. When a run is unavailable, it retains the affected
 holder before lease expiry. Earlier checkpoints remain in effect.
 The requested five-minute cron is not a guaranteed delivery cadence. GitHub
 schedule delivery is best effort; the current observed delivery can be tens of
 minutes late.
 
+An updated acquire action can request an earlier scan. It first saves or
+observes its own queue entry. If a holder occupies that same physical
+runner, acquire can send one `build-lock-runner-blocked` repository dispatch.
+It skips the request without an unexpired cached writer token. It never
+refreshes that token for a scan. The request has no client payload.
+It consumes at most three seconds of the current poll and respects the
+acquire deadline. An unconfirmed request generates a warning. A successful
+request confirms receipt only. Watch the central workflow and lock state.
+The job keeps polling either way. Never clear a holder from the dispatch
+alone or use the request as proof of scheduled delivery.
+
 The independent `Reaper delivery audit` workflow requests checks at minutes
 7, 17, 27, 37, 47, and 57. It queries scheduled reaper run history rather than
 depending on the reaper itself having run. It opens, updates, reopens, or closes
 one marker-identified incident issue. It also re-runs after each completed
-scheduled or manual reaper run. Only a fresh scheduled delivery can close a
+scheduled, requested or manual reaper run. Only a fresh scheduled delivery can close a
 stale alert; a manual dispatch or rerun can reap stale state, but cannot prove
 scheduled delivery recovered. The issue contains run IDs, timestamps,
 reason codes, and commit SHAs only. It synchronizes an alert when:
@@ -858,7 +869,7 @@ the first canonical state read and must still match on every CAS retry; a
 changed or absent incident fails closed.
 
 The audit covers the global account incident only. A runner quarantine is
-reclaimed by the same physical runner or auto-recovered by the scheduled reaper
+reclaimed by the same physical runner or auto-recovered by the central reaper
 once the owning run is proven terminal, so alerting on one would add noise
 rather than remove manual work.
 
@@ -900,7 +911,10 @@ minutes, provision an independent least-privilege trigger that can dispatch
 only the existing reaper workflow; it must not receive writer or Unity
 credentials and cannot bypass exact reservation/incident proof.
 
-`Reap stale build locks` owns scheduled and manual `reap` operations.
+`Reap stale build locks` owns scheduled, requested and manual `reap`
+operations. A request must run on protected `main`. Requests share a
+separate concurrency group. One pending request may replace another.
+No request can displace a pending scheduled or manual scan.
 Proof-bearing `recover` / `recover-incident` operations run only through the
 separate `Recover build lock` workflow, which has no automatic concurrency
 cancellation. The scheduled/manual reaper has a stable group with cancellation

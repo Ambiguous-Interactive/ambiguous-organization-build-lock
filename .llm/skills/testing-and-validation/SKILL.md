@@ -35,7 +35,9 @@ Inject the clock, random source, sleep, and I/O at nondeterministic boundaries.
 Do not use real sleep in tests. Use fixed fixtures and isolated temporary
 directories, environment, globals, and processes; restore narrow mutations in
 cleanup even after assertion failure. Assert retry counts, delays, ordering,
-terminal diagnostics, and deadlines directly.
+terminal diagnostics, and deadlines directly. Collect observations in
+mocked network callbacks and assert them after the operation. A retry
+can hide an assertion thrown inside a fetch callback.
 
 An unref'd timer does not keep the event loop alive. A test that waits only on
 such a timer settles only while other work keeps the loop alive. That

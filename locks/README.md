@@ -3,7 +3,7 @@
 The lock actions create JSON state files on the `lock-state` branch.
 
 Never edit or delete lock files by hand. `Reap stale build locks` owns
-scheduled/manual stale-state reaping. Use the separate `Recover build lock`
+scheduled, requested and manual scans. Use the separate `Recover build lock`
 workflow for proof-bearing recovery. A runner quarantine requires Unity portal
 cleanup proof plus its exact reservation ID; a global incident requires portal
 reconciliation plus its exact incident ID or an omitted ID bound to the single
