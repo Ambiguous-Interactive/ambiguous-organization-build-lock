@@ -2158,7 +2158,7 @@ function jobRunnerWaitMs(job) {
   return String(waitMs);
 }
 
-function matchesRunField(record, field, expected) {
+function matchesOptionalJobField(record, field, expected) {
   if (!Object.hasOwn(record, field)) {
     return true;
   }
@@ -2167,7 +2167,8 @@ function matchesRunField(record, field, expected) {
 }
 
 function matchesJobRun(job, identity) {
-  return matchesRunField(job, "run_id", identity.runId) && matchesRunField(job, "run_attempt", identity.runAttempt);
+  return matchesOptionalJobField(job, "run_id", identity.runId) &&
+    matchesOptionalJobField(job, "run_attempt", identity.runAttempt);
 }
 
 async function resolveCurrentJob(identity, authToken, options = {}) {
@@ -2223,7 +2224,8 @@ async function getRunStatus({ repository, runId, runAttempt }, authToken, option
     if (!run || (!isActiveRunStatus(run.status) && run.status !== "completed")) {
       throw new Error(`Missing or unrecognized workflow run status for ${repository}/${runId}.`);
     }
-    if (!matchesRunField(run, "id", runId)) {
+    const reportedId = positiveDecimal(run.id);
+    if (!reportedId || reportedId !== runId) {
       throw new Error(`Invalid or mismatched workflow run ID for ${repository}/${runId}.`);
     }
     const reportedAttempt = positiveDecimal(run.run_attempt);

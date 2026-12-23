@@ -39,8 +39,11 @@ order those jobs yet. These figures use job timestamps across repositories.
   lookup paths, partial progress and replacement under both state models.
 - The runbook and lifecycle reference now require a checkpoint before the
   next lookup. A stale holder still enters quarantine on schema 5.
+- PR review found that a status response could omit the run ID. The test
+  failed on `6468fe0d36`. Run status now requires the exact scalar ID.
+  Only the extra run fields in job records remain optional.
 - The baseline verifier passed 1,162 Node tests. The revised build-lock
-  suite passed 520 tests. The full verifier passed 1,201 Node tests with six
+  suite passed 521 tests. The full verifier passed 1,202 Node tests with six
   platform skips. Go race tests, lint, workflow checks and the credential
   audit also passed.
 

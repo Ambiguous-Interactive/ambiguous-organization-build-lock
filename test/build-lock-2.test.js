@@ -269,11 +269,11 @@ test("reap reports unproven holders without changing their fail-closed hold", as
               return jsonResponse(200, {});
             }
             if (parsed.pathname === "/repos/other/repo/actions/runs/999") {
-              return jsonResponse(200, { status: "completed", conclusion: "success" });
+              return jsonResponse(200, { id: 999, status: "completed", conclusion: "success" });
             }
             if (parsed.pathname.startsWith("/repos/other/repo/actions/runs/")) {
               return jsonResponse(scenario.status, scenario.status === 200
-                ? { status: "in_progress", conclusion: null }
+                ? { id: 100, status: "in_progress", conclusion: null }
                 : { message: "status unavailable" });
             }
             throw new Error(`Unexpected request ${parsed.pathname}`);
@@ -334,7 +334,7 @@ test("reap writes full output contract when a stale holder is removed", async ()
           });
         }
         if (parsed.pathname === "/repos/owner/repo/actions/runs/123") {
-          return jsonResponse(200, { status: "completed", conclusion: "success" });
+          return jsonResponse(200, { id: 123, status: "completed", conclusion: "success" });
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
       }, async () => {
@@ -382,11 +382,11 @@ test("scheduled reap checkpoints stale-holder recovery before inspecting queued 
         }
         if (parsed.pathname === "/repos/holder/repo/actions/runs/123") {
           operations.push("holder-status");
-          return jsonResponse(200, { status: "completed", conclusion: "success", run_attempt: 1 });
+          return jsonResponse(200, { id: 123, status: "completed", conclusion: "success", run_attempt: 1 });
         }
         if (parsed.pathname === "/repos/queue/repo/actions/runs/888") {
           operations.push("queue-status");
-          return jsonResponse(200, { status: "completed", conclusion: "cancelled", run_attempt: 1 });
+          return jsonResponse(200, { id: 888, status: "completed", conclusion: "cancelled", run_attempt: 1 });
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
       }, async () => {
@@ -853,7 +853,7 @@ test("scheduled reap saves each terminal holder before it reads the next one", a
         }
         if (pathname === "/repos/second/repo/actions/runs/202") {
           operations.push("second");
-          return jsonResponse(200, { status: scenario === "bad status" ? "unknown" : "in_progress", run_attempt: 1 });
+          return jsonResponse(200, { id: 202, status: scenario === "bad status" ? "unknown" : "in_progress", run_attempt: 1 });
         }
         if (pathname === "/repos/second/repo/actions/runs/202/attempts/1/jobs") {
           return jsonResponse(200, { total_count: 1, jobs: [
@@ -911,7 +911,7 @@ test("scheduled reap saves each terminal holder before it reads the next one", a
 test("missing or malformed run status cannot retire ownership, even after lease expiry", async () => {
   const holder = { ...semaphoreHolder("holder/repo", "201", "editmode"), expiresAt: "2000-01-01T00:00:00Z" };
   for (const status of [undefined, null, "", "new_status", ["completed"]]) {
-    await withMockedFetch(async () => jsonResponse(200, { status }), async () => {
+    await withMockedFetch(async () => jsonResponse(200, { id: 201, status }), async () => {
       await assert.rejects(() => evaluateStale(holder, "reader"), /unrecognized workflow run status/);
       await assert.rejects(() => queueEntryIsFinished(holder, "reader"), /unrecognized workflow run status/);
     });
@@ -919,23 +919,24 @@ test("missing or malformed run status cannot retire ownership, even after lease 
 });
 
 test("invalid run identity cannot retire a holder or queue entry", async (t) => {
-  for (const [name, attempt, run] of [
-    ["missing rerun attempt", "2", { status: "completed" }],
-    ["wrong run", "1", { id: 202, status: "completed", run_attempt: 1 }],
-    ["array run ID", "1", { id: [201], status: "completed", run_attempt: 1 }],
-    ["older completion", "2", { status: "completed", run_attempt: 1 }],
-    ["older active attempt", "2", { status: "in_progress", run_attempt: "1" }],
-    ["array", "1", { status: "in_progress", run_attempt: [2] }],
-    ["null", "1", { status: "completed", run_attempt: null }],
-    ["leading zero", "1", { status: "completed", run_attempt: "01" }],
-    ["unsafe integer", "1", { status: "in_progress", run_attempt: Number.MAX_SAFE_INTEGER + 1 }]
+  for (const [name, attempt, run, expected = /workflow run attempt/] of [
+    ["missing run ID", "1", { status: "completed", run_attempt: 1 }, /workflow run ID/],
+    ["wrong run", "1", { id: 202, status: "completed", run_attempt: 1 }, /workflow run ID/],
+    ["array run ID", "1", { id: [201], status: "completed", run_attempt: 1 }, /workflow run ID/],
+    ["missing rerun attempt", "2", { id: 201, status: "completed" }],
+    ["older completion", "2", { id: 201, status: "completed", run_attempt: 1 }],
+    ["older active attempt", "2", { id: 201, status: "in_progress", run_attempt: "1" }],
+    ["array", "1", { id: 201, status: "in_progress", run_attempt: [2] }],
+    ["null", "1", { id: 201, status: "completed", run_attempt: null }],
+    ["leading zero", "1", { id: 201, status: "completed", run_attempt: "01" }],
+    ["unsafe integer", "1", { id: 201, status: "in_progress", run_attempt: Number.MAX_SAFE_INTEGER + 1 }]
   ]) {
     await t.test(name, async () => {
       const holder = { ...semaphoreHolder("holder/repo", "201", "editmode"), runAttempt: attempt };
       const entry = { ...semaphoreQueueEntry("holder/repo", "201", "editmode"), runAttempt: attempt };
       await withMockedFetch(async () => jsonResponse(200, run), async () => {
-        await assert.rejects(() => evaluateStale(holder, "reader"), /workflow run (attempt|ID)/);
-        await assert.rejects(() => queueEntryIsFinished(entry, "reader"), /workflow run (attempt|ID)/);
+        await assert.rejects(() => evaluateStale(holder, "reader"), expected);
+        await assert.rejects(() => queueEntryIsFinished(entry, "reader"), expected);
       });
     });
   }
@@ -947,8 +948,12 @@ test("scheduled reap cannot save an unreadable quarantine for a later holder", a
     const second = withRunner(semaphoreHolder("holder/repo", "202", "second"), "runner-b");
     delete second[field];
     const store = accountHealthFetchStore(accountHealthState([first, second]));
-    await withMockedFetch((url, request) => new URL(url).pathname.startsWith("/repos/holder/repo/actions/runs/")
-      ? jsonResponse(200, { status: "completed" }) : store.fetch(url, request), async () => {
+    await withMockedFetch((url, request) => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith("/runs/201")) return jsonResponse(200, { id: 201, status: "completed" });
+      if (pathname.endsWith("/runs/202")) return jsonResponse(200, { id: 202, status: "completed" });
+      return store.fetch(url, request);
+    }, async () => {
       await assert.rejects(() => reap(semaphoreConfig()), /reservations require/);
     });
     assert.equal(store.writes(), 1);
@@ -984,7 +989,7 @@ test("scheduled reap checkpoints a proven stale holder before a later 401 retry 
         }
         if (parsed.pathname === "/repos/holder/repo/actions/runs/201") {
           operations.push("completed-holder");
-          return jsonResponse(200, { status: "completed", conclusion: "success", run_attempt: 1 });
+          return jsonResponse(200, { id: 201, status: "completed", conclusion: "success", run_attempt: 1 });
         }
         if (parsed.pathname === "/repos/holder/repo/actions/runs/202") {
           if (!operations.includes("401")) {
@@ -999,7 +1004,7 @@ test("scheduled reap checkpoints a proven stale holder before a later 401 retry 
         }
         if (parsed.pathname === "/repos/queue/repo/actions/runs/203") {
           operations.push("queue-status");
-          return jsonResponse(200, { status: "completed", conclusion: "success", run_attempt: 1 });
+          return jsonResponse(200, { id: 203, status: "completed", conclusion: "success", run_attempt: 1 });
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
       }, async () => {
@@ -1050,7 +1055,7 @@ test("scheduled reap checkpoints proven queue entries before reporting an incomp
         if (parsed.pathname === "/repos/queue/repo/actions/runs/101") {
           operations.push("completed-status");
           assert.equal(options.signal, scanController.signal);
-          return jsonResponse(200, { status: "completed", conclusion: "success", run_attempt: 1 });
+          return jsonResponse(200, { id: 101, status: "completed", conclusion: "success", run_attempt: 1 });
         }
         if (parsed.pathname === "/repos/queue/repo/actions/runs/102") {
           operations.push("ambiguous-status");
@@ -1062,7 +1067,7 @@ test("scheduled reap checkpoints proven queue entries before reporting an incomp
         }
         if (parsed.pathname === "/repos/queue/repo/actions/runs/103") {
           operations.push("unscanned-status");
-          return jsonResponse(200, { status: "completed", conclusion: "success", run_attempt: 1 });
+          return jsonResponse(200, { id: 103, status: "completed", conclusion: "success", run_attempt: 1 });
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
       }, async () => {
@@ -1098,8 +1103,8 @@ test("scheduled reap saves the FIFO prefix and fails when the final job retry ti
   let jobReads = 0;
   const fetch = async (url, request) => {
     const { pathname } = new URL(url);
-    if (pathname.endsWith("/runs/203")) return jsonResponse(200, { status: "completed", run_attempt: 1 });
-    if (pathname.endsWith("/runs/204")) return jsonResponse(200, { status: "in_progress", run_attempt: 1 });
+    if (pathname.endsWith("/runs/203")) return jsonResponse(200, { id: 203, status: "completed", run_attempt: 1 });
+    if (pathname.endsWith("/runs/204")) return jsonResponse(200, { id: 204, status: "in_progress", run_attempt: 1 });
     if (pathname.endsWith("/runs/204/attempts/1/jobs")) {
       if (++jobReads === 1) return jsonResponse(401, { message: "Bad credentials" });
       scan.abort(new DOMException("reaper scan budget elapsed", "TimeoutError"));
@@ -1138,14 +1143,15 @@ test("scheduled reap batches multiple completed queue entries before a live FIFO
           return base64Content(state, "state-before-batch");
         }
         const statusByPath = new Map([
-          ["/repos/queue/repo/actions/runs/111", ["first-status", "completed"]],
-          ["/repos/queue/repo/actions/runs/112", ["second-status", "completed"]],
-          ["/repos/queue/repo/actions/runs/113", ["tail-status", "in_progress"]]
+          ["/repos/queue/repo/actions/runs/111", ["first-status", 111, "completed"]],
+          ["/repos/queue/repo/actions/runs/112", ["second-status", 112, "completed"]],
+          ["/repos/queue/repo/actions/runs/113", ["tail-status", 113, "in_progress"]]
         ]);
         if (statusByPath.has(parsed.pathname)) {
-          const [operation, status] = statusByPath.get(parsed.pathname);
+          const [operation, id, status] = statusByPath.get(parsed.pathname);
           operations.push(operation);
           return jsonResponse(200, {
+            id,
             status,
             conclusion: status === "completed" ? "success" : null,
             run_attempt: 1
@@ -1216,7 +1222,7 @@ test("scheduled reap refreshes a conflicted deadline checkpoint under the live w
             operations.push("completed-status");
             assert.equal(options.signal, scanController.signal);
             scanController.abort(new DOMException("reaper scan budget elapsed", "TimeoutError"));
-            return jsonResponse(200, { status: "completed", conclusion: "success", run_attempt: 1 });
+            return jsonResponse(200, { id: 301, status: "completed", conclusion: "success", run_attempt: 1 });
           }
           return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
         }, async () => {
@@ -1282,7 +1288,7 @@ test("scheduled reap preserves ambiguous evidence from an accepted retry checkpo
           }
           if (parsed.pathname === "/repos/queue/repo/actions/runs/305") {
             operations.push("completed-status");
-            return jsonResponse(200, { status: "completed", conclusion: "success", run_attempt: 1 });
+            return jsonResponse(200, { id: 305, status: "completed", conclusion: "success", run_attempt: 1 });
           }
           return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
         }, () => reap(semaphoreConfig()));
@@ -1331,7 +1337,7 @@ test("scheduled reap does not delete a queue entry whose proven version changed 
           }
           if (parsed.pathname === "/repos/queue/repo/actions/runs/304") {
             operations.push("completed-status");
-            return jsonResponse(200, { status: "completed", conclusion: "success", run_attempt: 1 });
+            return jsonResponse(200, { id: 304, status: "completed", conclusion: "success", run_attempt: 1 });
           }
           return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
         }, () => reap(semaphoreConfig()));
@@ -1391,7 +1397,7 @@ test("reap reports reaped after an accepted write returns retryable failure then
             });
           }
           if (parsed.pathname === "/repos/owner/repo/actions/runs/123") {
-            return jsonResponse(200, { status: "completed", conclusion: "success" });
+            return jsonResponse(200, { id: 123, status: "completed", conclusion: "success" });
           }
           return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
         }, async () => {
@@ -1456,7 +1462,7 @@ test("scheduled reap auto-recovers a stale quarantine (schema 5, terminal run) t
           return base64Content(state, "state-before-reap");
         }
         if (parsed.pathname === "/repos/owner/repo/actions/runs/999") {
-          return jsonResponse(200, { status: "completed", conclusion: "success" });
+          return jsonResponse(200, { id: 999, status: "completed", conclusion: "success" });
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
       }, async () => {
@@ -1527,7 +1533,7 @@ test("scheduled reap keeps quarantine when an incident appears during checkpoint
             return base64Content(state, stateSha);
           }
           if (parsed.pathname === "/repos/owner/repo/actions/runs/998") {
-            return jsonResponse(200, { status: "completed", conclusion: "success", run_attempt: 1 });
+            return jsonResponse(200, { id: 998, status: "completed", conclusion: "success", run_attempt: 1 });
           }
           return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
         }, () => reap(semaphoreConfig()));
@@ -1580,7 +1586,7 @@ test("scheduled reap releases a stale quarantine immediately when the cooldown i
           return base64Content(state, "state-before-reap");
         }
         if (parsed.pathname === "/repos/owner/repo/actions/runs/999") {
-          return jsonResponse(200, { status: "completed", conclusion: "success" });
+          return jsonResponse(200, { id: 999, status: "completed", conclusion: "success" });
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
       }, async () => {
@@ -1600,9 +1606,9 @@ test("scheduled reap releases a stale quarantine immediately when the cooldown i
 
 // The reaper must NOT auto-recover a quarantine outside the narrow safe window.
 for (const testCase of [
-  { name: "the lock is only schema 4 (no 20111 incident backstop)", schema: 4, createdAt: "2026-06-06T00:01:00.000Z", run: { status: "completed", conclusion: "success" } },
-  { name: "the owning run is still active", schema: 5, createdAt: "2026-06-06T00:01:00.000Z", run: { status: "in_progress", conclusion: null } },
-  { name: "the reservation has not aged past the lease", schema: 5, createdAt: "recent", run: { status: "completed", conclusion: "success" } },
+  { name: "the lock is only schema 4 (no 20111 incident backstop)", schema: 4, createdAt: "2026-06-06T00:01:00.000Z", run: { id: 999, status: "completed", conclusion: "success" } },
+  { name: "the owning run is still active", schema: 5, createdAt: "2026-06-06T00:01:00.000Z", run: { id: 999, status: "in_progress", conclusion: null } },
+  { name: "the reservation has not aged past the lease", schema: 5, createdAt: "recent", run: { id: 999, status: "completed", conclusion: "success" } },
   { name: "the owning run cannot be confirmed terminal (fail closed)", schema: 5, createdAt: "2026-06-06T00:01:00.000Z", run: null }
 ]) {
   test(`scheduled reap keeps a quarantine when ${testCase.name}`, async () => {
@@ -1697,7 +1703,7 @@ test("reap writes full output contract when only completed queue entries are rem
           });
         }
         if (parsed.pathname === "/repos/owner/repo/actions/runs/123") {
-          return jsonResponse(200, { status: "completed", conclusion: "success" });
+          return jsonResponse(200, { id: 123, status: "completed", conclusion: "success" });
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
       }, async () => {
@@ -2029,7 +2035,7 @@ test("stale evaluation delegates newer run-attempt reconciliation to the reaper"
     expiresAt: "2999-01-01T00:00:00.000Z"
   };
   await withMockedFetch(
-    async () => jsonResponse(200, { status: "in_progress", run_attempt: 2 }),
+    async () => jsonResponse(200, { id: 123, status: "in_progress", run_attempt: 2 }),
     async () => {
       assert.deepEqual(await evaluateStale(holder, "reader"), {
         stale: true,
@@ -2059,7 +2065,7 @@ test("stale evaluation reclaims a completed holder job while sibling matrix jobs
   await withMockedFetch(async (url) => {
     const parsed = new URL(url);
     if (parsed.pathname === "/repos/owner/repo/actions/runs/123") {
-      return jsonResponse(200, { status: "in_progress", run_attempt: 1 });
+      return jsonResponse(200, { id: 123, status: "in_progress", run_attempt: 1 });
     }
     if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
       return jsonResponse(200, {
@@ -2112,7 +2118,7 @@ test("stale evaluation does not resolve a live sequential matrix holder to its c
   await withMockedFetch(async (url) => {
     const parsed = new URL(url);
     if (parsed.pathname === "/repos/owner/repo/actions/runs/30645211053") {
-      return jsonResponse(200, { status: "in_progress", run_attempt: 1 });
+      return jsonResponse(200, { id: 30645211053, status: "in_progress", run_attempt: 1 });
     }
     if (parsed.pathname === "/repos/owner/repo/actions/runs/30645211053/attempts/1/jobs") {
       return jsonResponse(200, {
@@ -2166,7 +2172,7 @@ test("queue cleanup drops a completed waiting job while sibling matrix jobs keep
   await withMockedFetch(async (url) => {
     const parsed = new URL(url);
     if (parsed.pathname === "/repos/owner/repo/actions/runs/123") {
-      return jsonResponse(200, { status: "in_progress", run_attempt: 1 });
+      return jsonResponse(200, { id: 123, status: "in_progress", run_attempt: 1 });
     }
     if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
       return jsonResponse(200, {
@@ -2217,7 +2223,7 @@ test("legacy holder-job lookup fails closed without a recorded numeric job ID", 
     async (url) => {
       const parsed = new URL(url);
       if (parsed.pathname === "/repos/owner/repo/actions/runs/123") {
-        return jsonResponse(200, { status: "in_progress", run_attempt: 1 });
+        return jsonResponse(200, { id: 123, status: "in_progress", run_attempt: 1 });
       }
       return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
     },
@@ -2277,7 +2283,7 @@ test("exact holder-job lookup retains holders and queue entries with invalid pro
       await withMockedFetch(async (url) => {
         const parsed = new URL(url);
         if (parsed.pathname === "/repos/owner/repo/actions/runs/123") {
-          return jsonResponse(200, { status: "in_progress", run_attempt: 1 });
+          return jsonResponse(200, { id: 123, status: "in_progress", run_attempt: 1 });
         }
         if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
           return jsonResponse(200, { total_count: 1, jobs: [testCase.job] });
@@ -2455,7 +2461,7 @@ test("exact job completion requires distinct, valid same-runner job IDs", async 
         { id, runner_name: "runner-a", status: "in_progress" }
       ];
       await withMockedFetch(async (url) => jsonResponse(200, new URL(url).pathname.endsWith("/jobs")
-        ? { total_count: jobs.length, jobs } : { status: "in_progress", run_attempt: 1 }), async () => {
+        ? { total_count: jobs.length, jobs } : { id: 123, status: "in_progress", run_attempt: 1 }), async () => {
         assert.equal((await evaluateStale(holder, "reader")).stale, finished);
         assert.equal(await queueEntryIsFinished(entry, "reader"), finished);
       });
@@ -2483,7 +2489,7 @@ test("exact holder-job lookup rejects missing Actions read permission", async ()
   await withMockedFetch(async (url) => {
     const parsed = new URL(url);
     if (parsed.pathname === "/repos/owner/repo/actions/runs/123") {
-      return jsonResponse(200, { status: "in_progress", run_attempt: 1 });
+      return jsonResponse(200, { id: 123, status: "in_progress", run_attempt: 1 });
     }
     if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
       return jsonResponse(403, { message: "Resource not accessible by integration" });
@@ -4164,10 +4170,10 @@ test("reap preserves schema 3 runner identity while dropping only stale holders"
           return base64Content(state, "state-sha");
         }
         if (parsed.pathname === "/repos/other/repo/actions/runs/999") {
-          return jsonResponse(200, { status: "completed", conclusion: "success" });
+          return jsonResponse(200, { id: 999, status: "completed", conclusion: "success" });
         }
         if (parsed.pathname === "/repos/other/repo/actions/runs/888") {
-          return jsonResponse(200, { status: "in_progress", conclusion: null });
+          return jsonResponse(200, { id: 888, status: "in_progress", conclusion: null });
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
       }, async () => {
@@ -4854,7 +4860,7 @@ test("schema 4 scheduled reaping quarantines stale holders", async () => {
       }
       return base64Content(state, "state-sha");
     }
-    if (parsed.pathname === "/repos/other/repo/actions/runs/999") return jsonResponse(200, { status: "completed" });
+    if (parsed.pathname === "/repos/other/repo/actions/runs/999") return jsonResponse(200, { id: 999, status: "completed" });
     return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
   }, () => reap(semaphoreConfig()));
   assert.equal(state.holders.length, 0);
