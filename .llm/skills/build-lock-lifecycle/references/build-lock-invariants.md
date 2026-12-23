@@ -35,6 +35,17 @@
   Bind a caller only to the sole unfinished job on its runner. Require
   `in_progress` even when a queued job already names that runner.
   Another running job with a missing or ambiguous runner can hide a match.
+  When `job.check_run_id` is available, require its exact check URL on
+  that job in the caller's repository. Reject malformed or duplicate URLs.
+  Never compare a check ID to a job ID or use it to choose a job.
+  With no check context, the runner assignment can still be stale.
+  Never reuse or clear a bound holder or same-attempt queue entry on
+  acquire without proving the same job ID. Check again on cleanup retries
+  and in the post step. Preserve queue advancement on reruns and explicit
+  release from a fallback job. Check for an incident after backfill as
+  well as after a new admission.
+  Check all legacy holder copies and queued duplicates before removing
+  duplicates. Never discard a sibling's numeric job ID on a state rewrite.
 - Invalid or contradictory cleanup diagnostics never veto exact ownership
   cleanup; degrade their evidence conservatively, preserve capacity as unsafe,
   and fail only after the cleanup attempt.

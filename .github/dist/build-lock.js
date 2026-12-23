@@ -1638,7 +1638,9 @@ function normalizeState(raw, lockName) {
   ) {
     throw new Error(`Legacy holder for ${lockName} must be null or an object with a non-empty holderId.`);
   }
-  if (parsedSchemaVersion >= 2) {
+  // A legacy singleton can have an empty array. A nonempty array must
+  // agree with it before the first copy replaces the other.
+  if (parsedSchemaVersion >= 2 || rawHolders.length > 0) {
     const mirrorFields = [
       "holderId", "repository", "workflow", "job", "runId", "runAttempt", "runUrl",
       "queuedAt", "acquiredAt", "expiresAt", ...(schemaVersion >= 3 ? ["runnerId"] : []),
@@ -1680,9 +1682,23 @@ function normalizeState(raw, lockName) {
     if (new Set(activeRunnerIds).size !== activeRunnerIds.length) {
       throw new Error(`Schema 3 state for ${lockName} contains multiple active holders on one runnerId.`);
     }
-    const queueHolderIds = queue.map((entry) => entry.holderId);
-    if (new Set(queueHolderIds).size !== queueHolderIds.length) {
+  }
+  // Legacy clients keep the first queue entry. Do not let that discard
+  // or transfer a job binding, even for another caller.
+  const firstQueued = new Map();
+  for (const entry of queue) {
+    const first = firstQueued.get(entry.holderId);
+    if (!first) {
+      firstQueued.set(entry.holderId, entry);
+      continue;
+    }
+    if (schemaVersion >= 3) {
       throw new Error(`Schema 3 queue for ${lockName} contains duplicate holderId values.`);
+    }
+    const sameJob = first.repository === entry.repository && first.job === entry.job &&
+      first.runId === entry.runId && first.runAttempt === entry.runAttempt;
+    if (first.jobId !== entry.jobId || (first.jobId && !sameJob)) {
+      throw new Error(`Queue for ${lockName} contains conflicting Actions job IDs or run identities for one holder.`);
     }
   }
   if (schemaVersion >= 4) {
@@ -2080,20 +2096,6 @@ function identityIsNewer(existing, incoming, context) {
         `refusing conflicting identity from ${incoming.runnerId}.`
     };
   }
-  if (
-    incomingAttempt === storedAttempt &&
-    existing.jobId &&
-    incoming.jobId &&
-    existing.jobId !== incoming.jobId
-  ) {
-    return {
-      compatible: false,
-      newer: false,
-      reason:
-        `${context} ${incoming.holderId} is already bound to Actions job ${existing.jobId} for this run attempt ` +
-        `and runner; refusing conflicting exact job ${incoming.jobId}.`
-    };
-  }
   return { compatible: true, newer: incomingAttempt > storedAttempt, reason: "" };
 }
 
@@ -2103,6 +2105,25 @@ function identityIsNewerOrThrow(existing, incoming, context) {
     throw new Error(comparison.reason);
   }
   return comparison.newer;
+}
+
+// A failed lookup cannot prove ownership of a job that the reaper can
+// retire separately. Check all entries before incident cleanup or deduplication.
+function assertAcquireJobBindings(state, identity) {
+  const check = (entry, queued) => {
+    if (entry.holderId !== identity.holderId || !entry.jobId || entry.jobId === identity.jobId) return;
+    // A rerun can replace its earlier queue entry. It cannot inherit a holder.
+    if (queued && positiveDecimal(entry.runAttempt) && positiveDecimal(identity.runAttempt) &&
+        BigInt(entry.runAttempt) < BigInt(identity.runAttempt)) return;
+    const reason = identity.jobId
+      ? `Acquire is refusing conflicting exact job ${identity.jobId}.`
+      : "Acquire cannot verify the current job ID.";
+    throw new Error(
+      `${queued ? "Queued request" : "Holder"} ${identity.holderId} is already bound to Actions job ${entry.jobId}. ${reason}`
+    );
+  };
+  for (const holder of state.holders) check(holder, false);
+  for (const entry of state.queue) check(entry, true);
 }
 
 function isActiveRunStatus(status) {
@@ -2199,6 +2220,23 @@ function matchesJobRun(job, identity) {
     matchesOptionalJobField(job, "run_attempt", identity.runAttempt);
 }
 
+// A stale list can still show the previous job on this runner. The check
+// run can rule out the selected job but cannot select a different one.
+function matchesCurrentCheckRun(jobs, current, repository, checkRunId) {
+  if (typeof checkRunId !== "string" || !positiveDecimal(checkRunId)) return false;
+  const prefix = `https://api.github.com/repos/${repository}/check-runs/`;
+  if (current.check_run_url !== prefix + checkRunId) return false;
+  const links = new Set();
+  for (const job of jobs) {
+    if (!Object.hasOwn(job, "check_run_url")) continue;
+    const link = job.check_run_url;
+    if (typeof link !== "string" || !link.startsWith(prefix) ||
+        !positiveDecimal(link.slice(prefix.length)) || links.has(link)) return false;
+    links.add(link);
+  }
+  return true;
+}
+
 async function resolveCurrentJob(identity, authToken, options = {}) {
   const unresolved = { jobId: "", runnerWaitMs: "" };
   if (
@@ -2243,6 +2281,16 @@ async function resolveCurrentJob(identity, authToken, options = {}) {
         "Cannot identify one job in progress. The central reaper will retain this identity while its run is active."
     );
     return unresolved;
+  }
+  if (options.checkRunId !== undefined && options.checkRunId !== "") {
+    if (!matchesCurrentCheckRun(jobs, current, identity.repository, options.checkRunId)) {
+      console.log(
+        "::warning::Cannot verify the selected Actions job against the current check run. " +
+          "Skipping the job ID and runner wait for this lookup."
+      );
+      return unresolved;
+    }
+    console.log("Verified the Actions job against the current check run.");
   }
   return { jobId: String(current.id), runnerWaitMs: jobRunnerWaitMs(current) };
 }
@@ -2616,6 +2664,9 @@ async function cleanupIdentity(config, identity, options = {}) {
 
   for (let attempts = 1; attempts <= maxAttempts; attempts++) {
     const { state, sha } = await readState(config, options);
+    // Acquire and its post step must still own any bound job on every retry.
+    // Explicit release allows a fallback job to clean up on another runner.
+    if (options.requireJobBinding) assertAcquireJobBindings(state, identity);
     if (state.schemaVersion >= 3 && !identity.runnerId) {
       throw new Error("runner-id is required to clean up schema 3 lock ownership.");
     }
@@ -3189,7 +3240,7 @@ function observationText(config, observation, attempts, waitMs) {
 
 async function cleanupAfterAcquireFailure(config, identity, reason, options = {}) {
   try {
-    const result = await cleanupIdentity(config, identity, options);
+    const result = await cleanupIdentity(config, identity, { ...options, requireJobBinding: true });
     const name = cleanupResultName(result);
     if (name === "noop") {
       console.log(`::notice::No build-lock cleanup needed after ${reason}.`);
@@ -3230,12 +3281,13 @@ function installAcquireSignalCleanup(cancellation) {
   };
 }
 
-function createPostCleanupRecorder(config) {
+function createPostCleanupRecorder(config, identity) {
   let recorded = false;
   return () => {
     if (recorded || !config.registerPostCleanup) {
       return;
     }
+    if (identity.jobId) writeActionState("build_lock_job_id", identity.jobId);
     writeActionState("build_lock_cleanup", "enabled");
     recorded = true;
   };
@@ -3411,7 +3463,7 @@ async function acquire(config) {
   };
   const apiOptions = cancellationApiOptions(cancellation);
   const removeSignalCleanup = installAcquireSignalCleanup(cancellation);
-  const recordPostCleanupNeeded = createPostCleanupRecorder(config);
+  const recordPostCleanupNeeded = createPostCleanupRecorder(config, identity);
 
   try {
     let lockConfig = null;
@@ -3432,7 +3484,9 @@ async function acquire(config) {
     let admissionMayHaveBeenWrittenByThisInvocation = false;
     let preActivationReservation = null;
 
-    const currentJob = await resolveCurrentJob(identity, config.githubToken, { apiOptions });
+    const currentJob = await resolveCurrentJob(identity, config.githubToken, {
+      apiOptions, checkRunId: config.checkRunId
+    });
     const runnerWaitMs = currentJob.runnerWaitMs;
     if (currentJob.jobId) {
       identity.jobId = currentJob.jobId;
@@ -3445,6 +3499,7 @@ async function acquire(config) {
 
     const cleanupBeforeActivation = async (reason, options = {}) => {
       const result = await cleanupIdentity(config, identity, {
+        requireJobBinding: true,
         maxAttempts: 3,
         conflictDelayMs: 500,
         queueOnly: options.queueOnly === true,
@@ -3738,6 +3793,7 @@ async function acquire(config) {
           changed = true;
         }
         const resourceLifecycle = state.schemaVersion >= 4;
+        assertAcquireJobBindings(state, identity);
         if (state.schemaVersion >= 5 && state.activeIncident) {
           if (state.queue.some((entry) => entry.holderId === identity.holderId)) {
             lockStateMayNeedCleanup = true;
@@ -3772,12 +3828,6 @@ async function acquire(config) {
             );
           }
         }
-        if (myHolder && identity.jobId && myHolder.jobId && myHolder.jobId !== identity.jobId) {
-          throw new Error(
-            `Holder ${identity.holderId} is already bound to Actions job ${myHolder.jobId}; ` +
-              `refusing conflicting exact job ${identity.jobId}.`
-          );
-        }
         const backfillHolderJobId = Boolean(myHolder && identity.jobId && !myHolder.jobId);
         if (backfillHolderJobId) {
           myHolder.jobId = identity.jobId;
@@ -3786,7 +3836,6 @@ async function acquire(config) {
         if (myHolder) {
           lockStateMayNeedCleanup = true;
           await revalidatePrHead({ force: true, cleanup: true });
-          recordPostCleanupNeeded();
           let acquiredStateSha = sha || "";
           if (backfillHolderJobId) {
             const write = await writeState(config, sha, state, `Backfill exact job for ${config.lockName}`, { apiOptions });
@@ -3808,9 +3857,16 @@ async function acquire(config) {
               await sleep(boundedRetryDelayMs(jitter(1000), deadline), { signal: apiOptions.signal });
               continue;
             }
+            assertAcquireJobBindings(verified.state, identity);
+            if (verified.state.activeIncident) {
+              await rejectForActiveIncident(verified.state.activeIncident, verified.sha, {
+                queueOnly: !admissionMayHaveBeenWrittenByThisInvocation
+              });
+            }
             acquiredStateSha = verified.sha || write.sha;
             console.log(`Backfilled exact Actions job ID ${identity.jobId} into the existing holder.`);
           }
+          recordPostCleanupNeeded();
           const waitMs = Date.now() - started;
           // This identity is a holder, so it has no queue position. Reporting the
           // findIndex result of a holder would print a position for an entity that
@@ -3845,23 +3901,9 @@ async function acquire(config) {
             if (runnerSerialization) {
               attemptAdvanced = identityIsNewerOrThrow(entry, identity, "Queued request");
             }
-            if (
-              !attemptAdvanced &&
-              entry.jobId &&
-              identity.jobId &&
-              entry.jobId !== identity.jobId
-            ) {
-              throw new Error(
-                `Queued request ${identity.holderId} is already bound to Actions job ${entry.jobId}; ` +
-                  `refusing conflicting exact job ${identity.jobId}.`
-              );
-            }
             const refreshedEntry = {
               ...identity,
-              queuedAt: attemptAdvanced ? identity.queuedAt : entry.queuedAt,
-              ...((attemptAdvanced ? identity.jobId : identity.jobId || entry.jobId)
-                ? { jobId: attemptAdvanced ? identity.jobId : identity.jobId || entry.jobId }
-                : {})
+              queuedAt: attemptAdvanced ? identity.queuedAt : entry.queuedAt
             };
             if (
               entry.runnerId !== refreshedEntry.runnerId ||
@@ -3995,6 +4037,7 @@ async function acquire(config) {
           throwIfCancellation(cancellation);
           const verified = await readState(config, { apiOptions });
           if (verified.state.schemaVersion >= 5 && verified.state.activeIncident) {
+            assertAcquireJobBindings(verified.state, identity);
             await rejectForActiveIncident(verified.state.activeIncident, verified.sha);
           }
           const verifiedHolder = verified.state.holders.find((holder) => holder.holderId === identity.holderId);
@@ -4009,6 +4052,7 @@ async function acquire(config) {
             await sleep(boundedRetryDelayMs(jitter(1000), deadline), { signal: apiOptions.signal });
             continue;
           }
+          assertAcquireJobBindings(verified.state, identity);
           await revalidatePrHead({ force: true, cleanup: true });
           const waitMs = Date.now() - started;
           writeAcquireOutputs({
@@ -4378,10 +4422,12 @@ async function postCleanup(config) {
 
   validateLockName(config.lockName);
   const identity = currentIdentity(config);
+  identity.jobId = positiveDecimal(process.env.STATE_build_lock_job_id);
   console.log(`::group::Post cleanup build lock ${config.lockName}`);
   try {
     await ensureStateBranch(config);
     const result = await cleanupIdentity(config, identity, {
+      requireJobBinding: true,
       maxAttempts: 3,
       conflictDelayMs: 500,
       resourceSafe: false,
@@ -5220,6 +5266,7 @@ function config() {
     holderIdSuffix,
     targetHolderId: MODE === "release" ? input("holder-id") : "",
     runnerId: input("runner-id"),
+    checkRunId: input("check-run-id"),
     githubToken: input("github-token"),
     pullRequestNumber: input("pull-request-number"),
     expectedHeadSha: input("expected-head-sha"),

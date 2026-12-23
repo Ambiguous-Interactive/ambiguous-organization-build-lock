@@ -96,6 +96,7 @@ const actionEnvNames = [
   "GITHUB_OUTPUT",
   "GITHUB_STEP_SUMMARY",
   "GITHUB_STATE",
+  "STATE_build_lock_job_id",
   "STATE_build_lock_cleanup"
 ];
 

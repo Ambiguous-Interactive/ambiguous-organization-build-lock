@@ -415,7 +415,7 @@ checked against real peer activity in the same window, instead of being read as
 an unexplained red suite. It never changes a release outcome, and a release
 never waits for it beyond its own small bounded budget.
 
-Cleanup ownership is keyed to the exact logical `holderId`. In schema 3, a
+Explicit release checks the exact logical `holderId`. In schema 3, a
 monotonic run-attempt fence prevents a late older attempt from deleting a newer
 rerun. `runnerId` controls admission only: a same-attempt fallback cleanup may
 execute on a different physical runner. A separate fallback job must pass the
@@ -427,6 +427,13 @@ exact value used by acquire. `GITHUB_RUN_ATTEMPT` is intentionally excluded so
 a rerun can clean older ownership. Explicit targets are restricted to the
 current repository and workflow run. The fallback passes its own non-empty
 `runner-id` after runner serialization is activated.
+
+Acquire and its post step have an extra check. If a holder or same-attempt
+queue entry has a numeric job ID, they must prove that ID before reuse
+or cleanup. A failed lookup leaves that entry in place. A rerun can
+replace an earlier attempt's queue entry. An entry without a numeric ID
+still uses the existing ownership checks. Explicit release keeps the
+fallback above, including when another job performs the release.
 
 A schema-5 `account-blocked` admission is an intentional nonzero, fail-closed
 result. The acquire action writes `acquired=false`, the exact `incident-id`, and
@@ -476,6 +483,17 @@ only when the Actions API identifies exactly one active job on the declared
 physical runner. Older clients preserve safety if they omit or drop this
 optional field: while the workflow run remains active, the central reaper
 retains any holder or queue entry whose exact numeric job ID is unavailable.
+
+Leave `check-run-id` at its default in both acquire actions. GitHub.com
+provides [`job.check_run_id`](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context)
+for the current job. Acquire compares it with the selected job's
+[`check_run_url`](https://docs.github.com/en/rest/actions/workflow-jobs)
+in the existing attempt list. This check can reject a stale runner
+assignment. It cannot select a job. Acquire never requests the URL.
+Only a verified match logs `Verified the Actions job against the current check run.`
+If the evidence conflicts, acquire records no new `jobId` and leaves
+`runner-wait-ms` empty. An empty input, as on GitHub Enterprise Server,
+keeps the existing runner and attempt checks without this extra protection.
 
 Schema 4 adds `reservations`. Confirmed resource cleanup creates a cooldown;
 unknown cleanup creates a non-expiring quarantine. Both consume capacity.

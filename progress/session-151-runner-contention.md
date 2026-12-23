@@ -115,6 +115,63 @@ status as the fallback when job evidence is inconsistent.
   job. Three returned HTTP 502. Never guess a job from timing in those cases.
   Keep the membership checks in the lifecycle reference.
 
+## Check the current job when a runner changes jobs
+
+In a test, the attempt list still showed job 41 on the runner. The caller,
+job 42, still appeared in the queue. Acquire recorded 41. When job 41
+finished, the reaper treated the live holder and waiter as finished.
+
+All 3,301 matched Windows holds had admission times within the saved job
+times. There were 658 pairs of successive jobs on the same runner in the
+same attempt. In 222 pairs, admission came less than 30 seconds after the
+previous job ended. These times do not show a wrong assignment.
+
+GitHub.com supplies [`job.check_run_id`](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context)
+to each step. The [workflow jobs API](https://docs.github.com/en/rest/actions/workflow-jobs)
+includes `check_run_url`. A sample of 13 attempts covered ten failed lookups
+and three permission cases. All 82 finished job records had the expected URL
+format. Each URL was unique within its attempt. These records cannot show
+what the API returned at admission.
+
+Both acquire actions use the job context by default. Compare the selected
+job's URL with the expected repository and check ID. Reject malformed
+or duplicate links. Never fetch the URL or use the check ID as the job ID.
+The test now keeps both entries while the workflow runs. Without the
+check context, the original runner and attempt checks still apply.
+
+- The digest matched the official [runner 2.338.2 release](https://github.com/actions/runner/releases/tag/v2.338.2).
+  The offline tests used its template reader, evaluator and action schema
+  without registration. Both action manifests passed all five tests with
+  synthetic job context. One test omitted the ID. Four used numeric IDs.
+  This does not prove that a hosted job supplies the ID.
+- A second replay used fresh check URLs for all 688 job records from
+  the 89 attempts above. All 143 target jobs matched. Acquire rejected
+  all 143 incorrect check IDs. The replay without check context still passed.
+
+Independent review also tested a holder that already recorded job 41.
+A null check URL on a third job prevented verification of job 42.
+Acquire then reused the holder. The reaper could remove it immediately.
+In the equivalent queue test, acquire dropped the recorded ID and admitted
+the caller. Missing links on the selected job and stale assignments also
+exposed this problem.
+
+Require the same job ID before acquire can reuse a bound holder or a
+same-attempt queue entry. Apply this rule even when the lookup lacked a
+token. Check before incident handling and on each cleanup read. The post
+step uses the job ID saved by acquire. A replacement job keeps its entry
+even after a previous write registered post cleanup. Tests cover schemas
+1 through 5, cancellation and a change during incident cleanup. A second
+test exposed an incident during job ID backfill. Check for an incident
+again before reporting success or registering post cleanup. Keep explicit
+release available to a fallback job on another runner.
+
+Review found two more ways to lose the recorded ID in synthetic legacy
+state. A nonempty array hid a conflicting singleton in schema 1 or when
+the version was absent. A queue rewrite also dropped another caller's ID
+when the first copy lacked it. Check all copies before merging them.
+Tests now reject both conflicts without a write. Legacy singletons and
+matching copies still migrate.
+
 ## Decision and checks
 
 The first queue write already uses a token with write access to this

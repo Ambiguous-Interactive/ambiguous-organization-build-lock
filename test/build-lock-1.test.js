@@ -708,13 +708,14 @@ test("config validates acquire lifecycle requirements", async (t) => {
 });
 
 
-test("config parses PR head validation inputs", async () => {
+test("config reads the job check run ID and PR head validation inputs", async () => {
   const expectedHeadSha = "a".repeat(40);
   await withEnvironment(
     {
       "INPUT_LOCK-NAME": "wallstop-organization-builds",
       "INPUT_LOCK-REPOSITORY": "Ambiguous-Interactive/ambiguous-organization-build-lock",
       "INPUT_GITHUB-TOKEN": "workflow-token",
+      "INPUT_CHECK-RUN-ID": "1234",
       "INPUT_PULL-REQUEST-NUMBER": "123",
       "INPUT_EXPECTED-HEAD-SHA": expectedHeadSha,
       GITHUB_REPOSITORY: authorizedConsumerEnv.GITHUB_REPOSITORY,
@@ -726,8 +727,8 @@ test("config parses PR head validation inputs", async () => {
     () => {
       const parsed = config();
       assert.deepEqual(
-        [parsed.githubToken, parsed.pullRequestNumber, parsed.expectedHeadSha],
-        ["workflow-token", "123", expectedHeadSha]
+        [parsed.githubToken, parsed.checkRunId, parsed.pullRequestNumber, parsed.expectedHeadSha],
+        ["workflow-token", "1234", "123", expectedHeadSha]
       );
     }
   );

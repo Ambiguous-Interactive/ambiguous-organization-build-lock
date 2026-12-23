@@ -15,6 +15,7 @@ const acquireInputKeys = [
   "lock-name",
   "holder-id-suffix",
   "runner-id",
+  "check-run-id",
   "github-token",
   "pull-request-number",
   "expected-head-sha",
@@ -176,16 +177,15 @@ function yamlTopLevelBlockText(text, blockName, manifestName) {
 }
 
 /*
- * The runner evaluates `${{ }}` in action metadata. The `github` and `env`
- * contexts are absent there, so one expression in an input description stops
- * the whole action loading ("Unrecognized named-value"). Two places may hold an
- * expression: a composite `runs.steps` entry and an `outputs.*.value`.
+ * The runner rejects expressions in descriptions. Allow composite steps,
+ * output values and the two acquire actions' exact check-run-id default.
+ * The runner evaluates input defaults with the job context.
  *
  * A block scalar (`>-`, `|`) holds every deeper line as text. Its lines may
  * start with `#`, so they are never read as comments or keys, and its inline
  * `#` is text, not a comment.
  */
-function manifestExpressionViolations(text) {
+function manifestExpressionViolations(text, actionName) {
   const violations = [];
   let block = null;
   let scalarIndent = null;
@@ -228,7 +228,10 @@ function manifestExpressionViolations(text) {
     const innermostKey = keys.length > 0 ? keys[keys.length - 1].key : null;
     const allowed =
       (block === "runs" && keys.some((entry) => entry.key === "steps")) ||
-      (block === "outputs" && keys.length === 2 && innermostKey === "value");
+      (block === "outputs" && keys.length === 2 && innermostKey === "value") ||
+      (["acquire-build-lock", "acquire-build-lock-with-cleanup"].includes(actionName) &&
+        block === "inputs" && keys.length === 2 && keys[0].key === "check-run-id" &&
+        innermostKey === "default" && !inScalar && line === "default: ${{ job.check_run_id }}");
     if (!allowed) {
       violations.push(line.trim());
     }
@@ -260,12 +263,29 @@ test("the manifest expression guard reads metadata shapes correctly", () => {
   }
 });
 
-test("no action manifest interpolates an expression in metadata", () => {
+test("only the acquire check-run-id default can read the job context", () => {
+  const manifest = "inputs:\n  check-run-id:\n    default: ${{ job.check_run_id }}\n";
+  assert.equal(manifestExpressionViolations(manifest, "release-build-lock").length, 1);
+  for (const action of ["acquire-build-lock", "acquire-build-lock-with-cleanup"]) {
+    assert.deepEqual(manifestExpressionViolations(manifest, action), []);
+    for (const forbidden of [
+      manifest.replace("check-run-id", "runner-id"),
+      manifest.replace("default", "description"),
+      manifest.replace("job.check_run_id", "github.token"),
+      manifest.replace("default:", "default: extra")
+    ]) {
+      assert.equal(manifestExpressionViolations(forbidden, action).length, 1);
+    }
+  }
+});
+
+test("action manifests interpolate expressions only in approved contexts", () => {
   let manifestCount = 0;
   for (const manifest of actionManifests) {
     const manifestName = path.relative(actionsRoot, manifest);
     manifestCount++;
-    const violations = manifestExpressionViolations(fs.readFileSync(manifest, "utf8"));
+    const actionName = path.basename(path.dirname(manifest));
+    const violations = manifestExpressionViolations(fs.readFileSync(manifest, "utf8"), actionName);
     assert.deepEqual(
       violations,
       [],
@@ -398,6 +418,13 @@ test("legacy and opt-in acquire actions expose the same interface", () => {
   assert.deepEqual(optInOutputs, acquireOutputKeys);
   assert.deepEqual(optInInputs, legacyInputs);
   assert.deepEqual(optInOutputs, legacyOutputs);
+  for (const [manifest, name] of [[legacy, legacyName], [optIn, optInName]]) {
+    const inputs = yamlTopLevelBlockText(manifest, "inputs", name);
+    const checkRun = /^  check-run-id:\n((?:    .+\n)+)/m.exec(inputs);
+    assert.ok(checkRun, name);
+    assert.match(checkRun[1], /^    required: false$/m);
+    assert.match(checkRun[1], /^    default: \$\{\{ job\.check_run_id \}\}$/m);
+  }
   assert.equal(
     yamlTopLevelBlockText(optIn, "inputs", optInName),
     yamlTopLevelBlockText(legacy, "inputs", legacyName),

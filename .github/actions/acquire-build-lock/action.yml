@@ -11,6 +11,10 @@ inputs:
   runner-id:
     description: Stable physical runner identity. Required when runner serialization is activated.
     required: false
+  check-run-id:
+    description: The current job's check run ID. Leave the default to verify the runner assignment.
+    required: false
+    default: ${{ job.check_run_id }}
   github-token:
     description: >-
       GitHub token with Actions read access, plus pull request read access for PR
