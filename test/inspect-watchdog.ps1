@@ -42,6 +42,56 @@ throw 'The hook ran'
         $parsed.script -notmatch 'exit.*LASTEXITCODE') {
         throw 'The summary lost the watchdog invocation or the exit path.'
     }
+    foreach ($prefix in '.\', '..\', './', '../', '..\..\private\', './private/', 'C:/private/', 'bin/') {
+        [IO.File]::WriteAllText($hook, '& ' + $prefix + 'dockerrunnerwatchdog.exe job-completed')
+        if ((Read-CompletionScript $hook).script.Trim() -cne '& DockerRunnerWatchdog.exe job-completed') {
+            throw 'Keep only the canonical executable and verb for a relative invocation.'
+        }
+    }
+    [IO.File]::WriteAllText($hook, @'
+.\DockerRunnerWatchdog.exe post-job
+dotnet ../private/DockerRunnerWatchdog.dll job-completed
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if (($summary -replace '\s+', ' ').Trim() -cne 'DockerRunnerWatchdog.exe post-job dotnet DockerRunnerWatchdog.dll job-completed') {
+        throw 'Keep bare and dotnet invocations without revealing their paths.'
+    }
+    [IO.File]::WriteAllText($hook, @'
+$result = .\DockerRunnerWatchdog.exe job-completed
+$result = dotnet ../private/DockerRunnerWatchdog.dll job-completed
+return .\DockerRunnerWatchdog.exe job-completed
+return dotnet "../private/DockerRunnerWatchdog.dll" post-job
+if ($ok) {.\DockerRunnerWatchdog.exe}
+'@)
+    $expected = @'
+$local1 = DockerRunnerWatchdog.exe job-completed
+$local1 = dotnet DockerRunnerWatchdog.dll job-completed
+return DockerRunnerWatchdog.exe job-completed
+return dotnet "DockerRunnerWatchdog.dll" post-job
+if ( $local2 ) { DockerRunnerWatchdog.exe }
+'@
+    $summary = (Read-CompletionScript $hook).script
+    if (($summary -replace '\s+', ' ').Trim() -cne ($expected -replace '\s+', ' ')) {
+        throw 'Keep commands in assignments, returns and compact blocks.'
+    }
+    [IO.File]::WriteAllText($hook, @'
+$path = '.\DockerRunnerWatchdog.exe'
+$other = "dotnet"
+return '../private/DockerRunnerWatchdog.dll'
+Write-Output .\DockerRunnerWatchdog.exe ../private/DockerRunnerWatchdog.dll
+Write-Output dotnet ../private/DockerRunnerWatchdog.dll job-completed
+& $tool --config ./DockerRunnerWatchdog.exe
+& ..\DockerRunnerWatchdog.exe.bak job-completed
+& .\DockerRunnerWatchdog.exe$suffix job-completed
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if ($summary -match 'private|suffix|DockerRunnerWatchdog|dotnet|job-completed' -or $summary -notmatch 'Write-Output') {
+        throw 'Do not report a data value or partial filename as an invocation.'
+    }
+    foreach ($text in '& .\a#b\DockerRunnerWatchdog.exe', '& ../$(exit 1)/DockerRunnerWatchdog.exe', '& ./x--%/DockerRunnerWatchdog.exe') {
+        [IO.File]::WriteAllText($hook, $text)
+        Assert-DigestOnly $hook
+    }
     [IO.File]::WriteAllText($hook, @'
 $env:WATCHDOG_PIN = '60000'
 $env:PRIVATE = 120000
@@ -387,6 +437,15 @@ exit 0
     if ([IO.File]::ReadAllText($output) -cne $ciphertext) { throw 'Artifact changed.' }
     if ((Get-AccountClass 'unrelated-credential') -cne 'custom' -or
         (Get-AccountClass 'S-1-5-18') -cne 'system') { throw 'Unexpected account data.' }
+    foreach ($account in 'S-1-5-19', 'NT AUTHORITY\LocalService', 'NT AUTHORITY\LOCAL SERVICE') {
+        if ((Get-AccountClass $account) -cne 'local-service') { throw 'Expected the local service account.' }
+    }
+    foreach ($account in 'S-1-5-20', 'NT AUTHORITY\NetworkService', 'NT AUTHORITY\NETWORK SERVICE') {
+        if ((Get-AccountClass $account) -cne 'network-service') { throw 'Expected the network service account.' }
+    }
+    foreach ($account in 'EXAMPLE\LOCAL SERVICE', 'NT AUTHORITY\NETWORK SERVICE BACKUP') {
+        if ((Get-AccountClass $account) -cne 'custom') { throw 'Do not match a custom account by part of its name.' }
+    }
     foreach ($runner in 'DAD-MACHINE', 'ELI-MACHINE') {
         Assert-InspectionHost $runner $runner $runner
         Assert-InspectionHost 'Windows-pool' $runner $runner

@@ -205,7 +205,7 @@ function Get-RedactedScript([byte[]]$Bytes) {
 | (?<unsupported> <\# | @["'] | ["'] )
 | (?<variable> \$(?: \{ [^}\r\n]+ \} | [\w?:]+ ) )
 | (?<type> \[ [a-z][\w.]* \] )
-| (?: [a-z]: | \w+ ) \\ [^\s"'()\[\]{},;\x60|&$]+
+| (?: [a-z]: | \.{1,2} | \w+ ) [\\/] [^\s"'()\[\]{},;\x60|&$]+
 | (?: --? )? [\w][\w-]* (?: \.(?:exe|dll|ps1) )?
 | @[({] | \$\( | \|\| | && | :: | \+= | \+\+ | --
 | .
@@ -229,8 +229,8 @@ $LASTEXITCODE $true $false $null $args $PSScriptRoot $ErrorActionPreference $env
     $statements = Get-CanonicalWords @'
 if elseif else switch try catch finally throw break continue return exit while do for foreach function param begin process end
 Write-Host Write-Output Write-Warning Write-Error
-DockerRunnerWatchdog dotnet pwsh.exe powershell.exe
 '@
+    $launchers = Get-CanonicalWords 'DockerRunnerWatchdog dotnet pwsh.exe powershell.exe'
     $cmdlets = Get-CanonicalWords 'Start-Process Start-Sleep Join-Path Test-Path New-Object Out-Null Get-Process'
     $types = Get-CanonicalWords @'
 [System.Threading.Mutex] [Threading.Mutex] [Mutex] [System.Threading.Semaphore] [Threading.Semaphore]
@@ -332,15 +332,21 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
         $assignmentTarget = $previous -in '', ';', '{' -and $token.Groups['variable'].Success -and
             $value -match '\A\$(?:env:)?[a-z_][a-z_0-9]*\z'
         $statementStart = $previous -in '', ';', '|', '||', '&&', '{', '}', '(', '@(', '&'
-        if ($statementStart) {
+        # A checked assignment or return can also start a command. A
+        # quoted path in either position is still a data value.
+        $commandStart = $statementStart -or $previous -in '=', '+=', 'return'
+        if ($commandStart) {
             $flags = $null
             $process = $false
         }
-        $filePosition = ($statementStart -and !$quote) -or $previous -in '&', 'dotnet' -or
+        $filePosition = ($commandStart -and !$quote) -or $previous -in '&', 'dotnet' -or
             ($process -and $previous -eq '-FilePath')
-        $expressionStart = $statementStart -or $previous -in '=', 'return', 'exit', 'throw', 'catch'
+        $expressionStart = $commandStart -or $previous -in 'exit', 'throw', 'catch'
         $adjacent = $token.Index -eq $lastEnd
-        if ($filePosition -and $value -match '(?:\A|[\\/])(DockerRunnerWatchdog\.(?:exe|dll))\z') {
+        $lastEnd = $token.Index + $token.Length
+        # A variable or other suffix can extend a partial filename.
+        if ($filePosition -and ($lastEnd -eq $source.Length -or $source[$lastEnd] -match '[ \t\r\n;|&)}]') -and
+            $value -match '(?:\A|[\\/])(DockerRunnerWatchdog\.(?:exe|dll))\z') {
             $label = $binaries[$Matches[1]]
         } elseif ($quote) {
             # All other quoted text is data, even when it matches syntax.
@@ -360,14 +366,16 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
             $label = $members[$value]
         } elseif ($statementStart -and $statements.ContainsKey($value)) {
             $label = $statements[$value]
-        } elseif (($statementStart -or $previous -eq '=') -and $cmdlets.ContainsKey($value)) {
+        } elseif ($commandStart -and $launchers.ContainsKey($value)) {
+            $label = $launchers[$value]
+        } elseif ($commandStart -and $cmdlets.ContainsKey($value)) {
             $label = $cmdlets[$value]
             $process = $label -eq 'Start-Process'
             $flags = $parameters
         } else {
             $label = '<redacted>'
         }
-        $expectVerb = (($statementStart -or $previous -eq 'dotnet') -and $binaries.ContainsKey($label)) -or
+        $expectVerb = (($commandStart -or $previous -eq 'dotnet') -and $binaries.ContainsKey($label)) -or
             $label -eq 'DockerRunnerWatchdog' -or
             ($previous -eq '&' -and $token.Groups['variable'].Success)
         if ($expectVerb) { $flags = $options }
@@ -376,7 +384,6 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
         $receiver = ''
         if ($expressionStart -and $token.Groups['variable'].Success) { $receiver = '.' }
         if ($types.ContainsKey($label)) { $receiver = '::' }
-        $lastEnd = $token.Index + $token.Length
         $previous = $label
         $null = $script.Append($quote).Append($label).Append($quote).Append(' ')
     }
@@ -435,8 +442,10 @@ function Get-AccountClass([string]$Account) {
         'NT AUTHORITY\SYSTEM' { return 'system' }
         'S-1-5-19'        { return 'local-service' }
         'NT AUTHORITY\LocalService' { return 'local-service' }
+        'NT AUTHORITY\LOCAL SERVICE' { return 'local-service' }
         'S-1-5-20'        { return 'network-service' }
         'NT AUTHORITY\NetworkService' { return 'network-service' }
+        'NT AUTHORITY\NETWORK SERVICE' { return 'network-service' }
         ''                { return 'unavailable' }
         default           { return 'custom' }
     }

@@ -71,7 +71,7 @@ const expectedWorkflowRunScriptSignatures = new Map([
     ]
   ],
   ["devcontainer.yml", []],
-  ["inspect-runner-watchdog.yml", ['test "$GITHUB_REF" = refs/heads/main', "node .github/dist/watchdog-runners.js", watchdogHostCheck, "./tools/workflows/inspect-watchdog.ps1"]],
+  ["inspect-runner-watchdog.yml", ['test "$GITHUB_REF" = refs/heads/main && test "$FROZEN" = true', "node .github/dist/watchdog-runners.js", watchdogHostCheck, "./tools/workflows/inspect-watchdog.ps1"]],
   [
     "qualify-native-unity-license.yml",
     [
@@ -3558,7 +3558,9 @@ test("only a reviewed manual run can inspect the watchdog and upload one ciphert
     }
   }
   const preflight = workflowJobStepMaps(text, "runner-preflight");
-  assert.equal(preflight[0].run, 'test "$GITHUB_REF" = refs/heads/main');
+  assert.match(text, /runner-registration-freeze:\n        description: [^\n]+\n        type: boolean\n        required: true\n        default: false/);
+  assert.equal(preflight[0].run, 'test "$GITHUB_REF" = refs/heads/main && test "$FROZEN" = true');
+  assert.deepEqual(preflight[0].env, { FROZEN: "${{ inputs.runner-registration-freeze }}" });
   assert.equal(preflight.at(-1).run, "node .github/dist/watchdog-runners.js");
   assert.equal(preflight.at(-1).id, "check");
   assert.equal(preflight.at(-1).env.TARGET, "${{ inputs.target }}");

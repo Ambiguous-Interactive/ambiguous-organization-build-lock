@@ -20,12 +20,25 @@ function targetLabels(target, runners) {
   } else if (target !== "Windows-pool") {
     throw new Error("Invalid target.");
   }
-  // Check every member, even a host without the requested labels. A
-  // label change on an existing member must never admit a third host.
-  if (!Array.isArray(runners) || runners.some((runner) => !runner || !approved.includes(runner.name) ||
-      !Array.isArray(runner.labels) ||
-      runner.labels.some((label) => !label || typeof label.name !== "string")) ||
-      new Set(runners.map((runner) => runner.name)).size !== runners.length) {
+  // The owner freezes registrations, membership and labels from dispatch
+  // through completion. Check every member, including non-matching hosts.
+  function permittedMember(runner) {
+    if (!runner || typeof runner.name !== "string" || !runner.name.trim() || runner.name !== runner.name.trim() ||
+        typeof runner.os !== "string" || !Array.isArray(runner.labels) ||
+        runner.labels.some((label) => !label || typeof label.name !== "string" ||
+          !label.name.trim() || label.name.trim() !== label.name || /[\x00-\x1f\x7f]/.test(label.name))) {
+      return false;
+    }
+    const os = runner.os.toLowerCase();
+    const names = new Set(runner.labels.map((label) => label.name.toLowerCase()));
+    if (os === "windows" || names.has("windows") || approved.includes(runner.name.toUpperCase())) {
+      return os === "windows" && names.has("windows") && approved.includes(runner.name);
+    }
+    return (os === "linux" && names.has("linux")) ||
+      (["macos", "osx"].includes(os) && names.has("macos"));
+  }
+  if (!Array.isArray(runners) || !runners.every(permittedMember) ||
+      new Set(runners.map((runner) => runner.name.toLowerCase())).size !== runners.length) {
     throw new Error("Unexpected runner group membership.");
   }
   const matches = matchingRegisteredRunners(runners, labels.map((label) => label.toLowerCase()));

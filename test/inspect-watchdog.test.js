@@ -37,16 +37,19 @@ test("the documented expiry and pinned digest identify the same public certifica
 test("watchdog preflight rejects unrelated hosts before publishing or selecting a label set", () => {
   const { targetLabels } = require("../.github/dist/watchdog-runners.js");
   const base = ["self-hosted", "Windows", "RAM-64GB"];
-  const runner = (name, extra = []) => ({ name, labels: [...base, ...extra].map((label) => ({ name: label })) });
+  const runner = (name, extra = []) => ({ name, os: "windows", labels: [...base, ...extra].map((label) => ({ name: label })) });
   const eli = runner("ELI-MACHINE", ["fast"]);
   const dad = runner("DAD-MACHINE", ["DAD-MACHINE"]);
   const unrelated = runner("not-approved", ["FAST", "dad-machine"]);
+  const linux = { name: "unrelated-runner-fixture", os: "Linux", labels: [{ name: "Linux" }] };
+  const mac = { name: "other", os: "osx", labels: [{ name: "macOS" }] };
   for (const [target, labels] of [
     ["ELI-MACHINE", [...base, "fast"]],
     ["DAD-MACHINE", [...base, "DAD-MACHINE"]],
     ["Windows-pool", base]
   ]) {
     assert.deepEqual(targetLabels(target, [eli, dad]), labels);
+    assert.deepEqual(targetLabels(target, [eli, dad, linux, mac]), labels);
     for (const inventory of [[], [eli, dad, unrelated], [unrelated], [eli, dad, { name: "missing" }]]) {
       assert.throws(() => targetLabels(target, inventory), (error) => {
         assert.doesNotMatch(error.message, /not-approved|missing/);
@@ -56,6 +59,13 @@ test("watchdog preflight rejects unrelated hosts before publishing or selecting 
   }
   for (const inventory of [
     [eli, dad, { name: "unrelated-runner-fixture", labels: [{ name: "Linux" }] }],
+    [eli, dad, { ...linux, labels: [{ name: "Linux" }, { name: "WINDOWS" }] }],
+    [eli, dad, { ...linux, os: "windows" }],
+    [eli, dad, { ...linux, labels: [] }],
+    [eli, dad, { ...linux, os: "unknown" }],
+    [eli, dad, { ...linux, name: "eli-machine" }],
+    [eli, dad, { ...linux, labels: [{ name: "Linux" }, { name: " Windows " }] }],
+    [eli, { ...dad, os: "Linux" }],
     [eli, dad, { name: "ELI-MACHINE", labels: [] }],
     [eli, dad, { name: "DAD-MACHINE", labels: [] }]
   ]) {
@@ -77,7 +87,7 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
   } = require("./build-lock-support.js");
   for (const scenario of ["service outage", "extra runner", "unmatched runner", "other group", "inherited", "ambiguous",
     "duplicate runner", "wrong ref", "group count", "runner count", "partial group", "partial runner",
-    "group id", "approved"]) {
+    "group id", "fixed mixed group", "approved"]) {
     let inventoryReads = 0;
     await withTempFile((file) => withEnvironment({
       GITHUB_REPOSITORY: "Ambiguous-Interactive/ambiguous-organization-build-lock",
@@ -105,7 +115,10 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
       assert.ok(pathname.endsWith("/runner-groups/42/runners"));
       if (scenario === "service outage") return jsonResponse(503, { message: "unrelated-runner-fixture" });
       const labels = ["self-hosted", "Windows", "RAM-64GB"].map((name) => ({ name }));
-      const runners = [{ id: 1, name: "ELI-MACHINE", labels }];
+      const runners = [{ id: 1, name: "ELI-MACHINE", os: "Windows", labels }];
+      if (scenario === "fixed mixed group") runners.push({
+        id: 2, name: "unrelated-runner-fixture", os: "linux", labels: [{ name: "Linux" }]
+      });
       if (scenario === "extra runner") runners.push({ id: 2, name: "unrelated-runner-fixture", labels });
       if (scenario === "unmatched runner") runners.push({
         id: 2, name: "unrelated-runner-fixture", labels: [{ name: "Linux" }]
@@ -115,7 +128,7 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
       const count = scenario === "runner count" ? 0 : scenario === "partial runner" ? 2 : runners.length;
       return jsonResponse(200, { total_count: count, runners });
     }, async (logs) => {
-      if (scenario === "approved") {
+      if (scenario === "approved" || scenario === "fixed mixed group") {
         await preflight();
         assert.equal(fs.readFileSync(file, "utf8"), 'labels=["self-hosted","Windows","RAM-64GB"]\n');
       } else {

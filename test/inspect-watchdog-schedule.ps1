@@ -45,15 +45,34 @@ function Get-ScheduledTaskInfo($InputObject) {
         LastTaskResult = 0
     }
 }
-function Get-WinEvent($FilterHashtable, $MaxEvents) {
-    $script:queries += $FilterHashtable
-    if ($MaxEvents -lt 1 -or $MaxEvents -gt 160) { throw 'unbounded query' }
+$script:history = @()
+function Get-WinEvent([hashtable[]]$FilterHashtable, $MaxEvents) {
+    $script:queries += ,$FilterHashtable
+    if ($MaxEvents -ne 129) { throw 'Wrong event budget.' }
+    $taskName = $FilterHashtable[0].TaskName
+    if ($script:history.Count) {
+        # Match any selector before applying the per-task row limit.
+        $sent = 0
+        foreach ($instant in $script:history) {
+            if (!$FilterHashtable.Where({ $instant -ge $_.StartTime -and $instant -le $_.EndTime }, 'First').Count) {
+                continue
+            }
+            [pscustomobject]@{
+                ProviderName = 'Microsoft-Windows-TaskScheduler'
+                Id = 100
+                TimeCreated = $instant
+                Properties = @([pscustomobject]@{ Value = $taskName })
+            }
+            if (++$sent -eq $MaxEvents) { return }
+        }
+        return
+    }
     foreach ($id in 100, 102, 999) {
         [pscustomobject]@{
             ProviderName = 'Microsoft-Windows-TaskScheduler'
             Id = $id
             TimeCreated = [datetime]'2026-12-20T09:03:04Z'
-            Properties = @([pscustomobject]@{ Value = $FilterHashtable.TaskName })
+            Properties = @([pscustomobject]@{ Value = $taskName })
             Message = 'private-log'
         }
     }
@@ -63,6 +82,12 @@ function Get-WinEvent($FilterHashtable, $MaxEvents) {
         TimeCreated = [datetime]'2026-12-20T09:40:00Z'
         Properties = @([pscustomobject]@{ Value = 'private other task' })
     }
+    [pscustomobject]@{
+        ProviderName = 'Microsoft-Windows-TaskScheduler'
+        Id = 100
+        TimeCreated = [datetime]'2026-12-23T09:00:00Z'
+        Properties = @([pscustomobject]@{ Value = $taskName })
+    }
 }
 $report = Get-MaintenanceReport
 $json = $report | ConvertTo-Json -Compress -Depth 6
@@ -71,18 +96,56 @@ if ($report.items.Count -ne 3 -or $script:reads.Count -ne 3 -or $script:queries.
     throw 'Unexpected task scope.'
 }
 if (($script:reads -join ',') -cne 'private maintenance,private Sunday,private daily') { throw 'Read a different task.' }
-foreach ($query in $script:queries) {
-    if ($query.LogName -cne 'Microsoft-Windows-TaskScheduler/Operational' -or
-        $query.ProviderName -cne 'Microsoft-Windows-TaskScheduler' -or
-        ($query.Id -join ',') -cne '100,102' -or
-        $query.TaskName -cnotin '\private maintenance', '\private Sunday', '\private daily' -or
-        !$query.StartTime -or !$query.EndTime) { throw 'Wrong task history scope.' }
+$sundays = '2026-11-01', '2026-11-08', '2026-11-15', '2026-11-22', '2026-11-29',
+    '2026-12-06', '2026-12-13', '2026-12-20'
+$otherDates = '2026-11-28', '2026-12-17'
+foreach ($selectors in $script:queries) {
+    $remaining = @($sundays + $otherDates)
+    foreach ($query in $selectors) {
+        if ($query.LogName -cne 'Microsoft-Windows-TaskScheduler/Operational' -or
+            $query.ProviderName -cne 'Microsoft-Windows-TaskScheduler' -or
+            ($query.Id -join ',') -cne '100,102' -or
+            $query.TaskName -cne $selectors[0].TaskName -or
+            $query.TaskName -cnotin '\private maintenance', '\private Sunday', '\private daily' -or
+            $query.StartTime.Kind -ne 'Utc' -or $query.EndTime.Kind -ne 'Utc') { throw 'Wrong task history scope.' }
+        $date = $query.StartTime.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        if ($date -notin $remaining) { throw 'Unexpected or repeated query date.' }
+        $remaining = $remaining.Where({ $_ -ne $date })
+        $first, $until = if ($date -in $otherDates) { '09:45', '10:31' }
+            elseif ($date -eq '2026-11-01') { '07:45', '10:16' }
+            else { '08:45', '10:16' }
+        if ($query.StartTime -ne ([datetimeoffset]"$($date)T$($first):00Z").UtcDateTime -or
+            $query.EndTime.AddTicks(1) -ne ([datetimeoffset]"$($date)T$($until):00Z").UtcDateTime) {
+            throw 'Incorrect UTC limits on a task history query.'
+        }
+    }
+    if ($remaining.Count) { throw 'Skipped an incident date.' }
 }
 if ($report.items[0].match -cne 'watchdog' -or $report.items[1].match -cne 'schedule' -or
     $report.items[0].id -cnotmatch '\A[0-9a-f]{64}\z' -or
     $report.items[0].id -ceq $report.items[1].id -or
     $report.items[0].result -cne 'success' -or $report.items[2].result -cne 'unknown' -or
     $report.items[0].events.Count -ne 2 -or $json -match '09:40:00') { throw 'Unexpected task evidence.' }
+
+# A busy Wednesday must not crowd out either 01:00 hour on November 1.
+$script:inputTasks = @($sunday)
+$script:queries = @()
+$wanted = @(
+    '2026-12-20T09:51:00Z', '2026-12-20T09:07:00Z', '2026-12-20T09:00:00Z',
+    '2026-12-17T10:15:00Z', '2026-11-28T10:15:00Z', '2026-11-01T09:00:00Z', '2026-11-01T08:00:00Z'
+) | ForEach-Object { ([datetimeoffset]$_).UtcDateTime }
+$script:history = @(([datetimeoffset]'2026-12-23T09:00:00Z').UtcDateTime) * 130 + $wanted
+$report = Get-MaintenanceReport
+$expected = $wanted | ForEach-Object { "100 $($_.ToString('o'))" }
+if ($script:queries.Count -ne 1 -or $report.items[0].history -cne 'observed' -or
+    ($report.items[0].events -join ',') -cne ($expected -join ',')) { throw 'Lost incident rows to unrelated events.' }
+
+$script:history = @($wanted[0]) * 100 + @($wanted[-1]) * 30
+$report = Get-MaintenanceReport
+if ($report.items[0].events.Count -ne 129 -or $report.items[0].history -cne 'partial') {
+    throw 'The task history limit must apply across all incident windows.'
+}
+$script:history = @()
 
 # Only the enabled, explicitly named maintenance task qualifies in this folder.
 $script:inputTasks = @(
@@ -98,7 +161,7 @@ $script:queries = @()
 $report = Get-MaintenanceReport
 if ($report.status -cne 'observed' -or $report.items.Count -ne 1 -or
     $report.items[0].match -cne 'runner-maintenance' -or $script:reads.Count -ne 1 -or
-    $script:queries.Count -ne 1 -or $script:queries[0].TaskName -cne '\Microsoft\Windows\Docker\Docker Prune' -or
+    $script:queries.Count -ne 1 -or $script:queries[0][0].TaskName -cne '\Microsoft\Windows\Docker\Docker Prune' -or
     ($report | ConvertTo-Json -Compress -Depth 6) -match 'private|secret|command|Microsoft|Docker Prune') {
     throw 'Incorrect maintenance scope or privacy in a Microsoft task folder.'
 }
@@ -118,6 +181,7 @@ $script:inputTasks = @(
     New-SampleTask 'private disabled' $boundary 1
     New-SampleTask 'private disabled task' $boundary 1
     New-SampleTask 'private injection' '2019-04-01T01:30:00-08:00' 1
+    New-SampleTask "private x' or TaskName='x" $boundary 1
 )
 $script:inputTasks[2].Triggers[0].Enabled = $false
 $script:inputTasks[3].State = 'Disabled'
@@ -126,8 +190,10 @@ $script:queries = @()
 $all = @(Get-MaintenanceReport *>&1)
 if ($all.Count -ne 1 -or $all[0] -isnot [hashtable]) { throw 'A scheduler stream escaped.' }
 $report = $all[0]
-if ($script:queries.Count -ne 2 -or $script:reads.Count -ne 3 -or
-    $report.items[1].history -cne 'unavailable') { throw 'Unsafe or disabled task read.' }
+if ($script:queries.Count -ne 2 -or $script:reads.Count -ne 4 -or
+    $report.items[1].history -cne 'unavailable' -or $report.items[3].history -cne 'unavailable') {
+    throw 'Unsafe or disabled task read.'
+}
 if ($report.items[2].clocks[0].pacific -cne '01:30') { throw 'Incorrect time conversion.' }
 if ($report.items[0].action -cne 'powershell' -or $report.items[0].principal -cne 'custom') { throw 'Unknown task owner class.' }
 $script:inputTasks = @(1..20 | ForEach-Object { New-SampleTask "private $_" $boundary 1 })

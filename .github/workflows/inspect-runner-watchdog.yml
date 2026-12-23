@@ -7,6 +7,11 @@ on:
         description: Full reviewed build-lock main commit SHA
         required: true
         type: string
+      runner-registration-freeze:
+        description: I confirm runner registrations, group membership and labels will stay fixed until completion
+        type: boolean
+        required: true
+        default: false
       target:
         description: Select the runner or either approved machine in the Windows pool
         required: true
@@ -27,8 +32,10 @@ jobs:
       labels: ${{ steps.check.outputs.labels }}
     timeout-minutes: 5
     steps:
-      - name: Require the exact main ref before checkout
-        run: test "$GITHUB_REF" = refs/heads/main
+      - name: Require the exact main ref and stable runner set before checkout
+        env:
+          FROZEN: ${{ inputs.runner-registration-freeze }}
+        run: test "$GITHUB_REF" = refs/heads/main && test "$FROZEN" = true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

@@ -618,13 +618,19 @@ Windows services, gates and permissions to the runner administrator.
 For #425, the owner authorized read-only inspection on DAD-MACHINE
 and ELI-MACHINE. Use **Inspect the Windows runner completion hook** only on
 protected `main`. Supply the reviewed SHA and target. The owner account
-must dispatch the run and any rerun. The hosted job checks the exact ref
-before checkout. It rejects any member of the organization's default
-runner group outside the approved pair, even without matching labels.
-The Windows job requires that same group. Use `Windows-pool` only when
-either approved host is acceptable. Keep membership and labels fixed
-from dispatch through completion. Defer the inspection during changes.
-A preflight cannot freeze the group. Normal runner hooks can run on
+must dispatch the run and any rerun. Confirm the registration freeze.
+Keep registrations, group membership and labels fixed from dispatch
+through completion. Reconfirm that condition before any rerun.
+Defer the inspection during changes. A preflight cannot freeze the group.
+
+The hosted job checks the exact ref and confirmation before checkout.
+It checks the whole default organization group. It rejects unexpected
+Windows hosts, Windows labels on other hosts and unknown platforms.
+Only a Linux or macOS runner with its own platform label can share the
+group with the approved pair. The job requires that same group and all
+[requested labels](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/use-in-a-workflow).
+Use `Windows-pool` only when either approved host is acceptable.
+Normal [runner hooks](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts) can run on
 assignment before any workflow step. The first step checks the registered
 name and the computer name before checkout. The script checks them again
 before reading any files. This job uses no Unity license.
@@ -673,8 +679,9 @@ It gives account and action categories.
 Check the last and next run times and compare UTC start and completion
 events with the failed jobs. The search considers the first 1,000
 tasks. It reads at most 129 events per task for up to 12 candidates.
-It keeps early Sunday events and two other affected mornings.
-`partial` indicates a limit or incomplete read.
+The query uses the Sunday windows above. It also covers 01:45 through
+02:30 Pacific on 28 November and 17 December. Other dates cannot consume
+the event limit. `partial` indicates a limit or incomplete read.
 `unavailable` can mean a log is off, empty or inaccessible. A schedule
 match cannot establish that a task ran or held a mutex.
 

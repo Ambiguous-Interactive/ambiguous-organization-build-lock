@@ -59,9 +59,14 @@ A missing event cannot exclude maintenance inside the service itself.
   Moving both runners to a workflow-only group would remove them from
   ordinary Unity work. No administrator change is authorized.
   A later review found that a new label could admit a third host.
-  The first fixture accepted a third group member with only a Linux
-  label. Now reject every unapproved or duplicate member before assignment.
-  The operator must keep the group stable until completion.
+  The first fixture accepted a third member with only a Linux label.
+  Reject incomplete data, duplicate names and every unexpected Windows
+  member. A Linux job reported the same default group. Requiring an empty
+  group outside the pair would reject a verified Linux host that cannot
+  match the Windows labels. The owner confirmed a registration, group
+  and label freeze. Require that confirmation before checkout and check
+  the platform and labels on every member. Reject any other Windows
+  label. Only the operator can maintain this freeze.
 - Review found a race between path validation and open. Open from the
   verified Windows drive root with
   [OBJ_DONT_REPARSE](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes).
@@ -92,6 +97,12 @@ A missing event cannot exclude maintenance inside the service itself.
 - A task in a Microsoft folder can still name Docker maintenance.
   Use the folder exclusion only for time matches. Test the explicit
   match, the generic task and disabled tasks in the same folder.
+- A busy task could use the event limit before local date filtering.
+  Apply all ten incident windows in the scheduler log query.
+  Check task, event type and time again before keeping a timestamp.
+- A dot-relative invocation lost the executable and verb. Test it in
+  command and data positions. Two built-in service accounts also have
+  spaced names. Classify those names with their compact forms.
 - Local fixtures encrypt and recover synthetic evidence. They also check
   refusal of an unapproved key and a pre-existing output file.
 

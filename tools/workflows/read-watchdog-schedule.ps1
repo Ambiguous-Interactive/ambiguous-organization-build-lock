@@ -1,14 +1,18 @@
 # Keep only typed schedule data and exact task event times. A task's
 # arguments, path, author and event messages can contain private data.
-function Get-IncidentWindows {
+function Get-IncidentWindows([switch]$History) {
     # Check the most recent Sunday first. Convert both limits separately
     # because Pacific time repeats the 01:00 hour on November 1.
     $zone = [TimeZoneInfo]::FindSystemTimeZoneById('Pacific Standard Time')
-    foreach ($week in 0..7) {
-        $day = [datetime]::new(2026, 12, 20).AddDays(-7 * $week)
+    $dates = foreach ($week in 0..7) { [datetime]::new(2026, 12, 20).AddDays(-7 * $week) }
+    if ($History) { $dates += [datetime]::new(2026, 11, 28), [datetime]::new(2026, 12, 17) }
+    foreach ($day in $dates) {
+        # Include 00:45 through 02:15 on Sundays. The other two
+        # affected mornings need events from 01:45 through 02:30.
+        $first, $until = if ($day.DayOfWeek -eq 'Sunday') { 45, 136 } else { 105, 151 }
         @{
-            start = [datetimeoffset][TimeZoneInfo]::ConvertTimeToUtc($day.AddMinutes(45), $zone)
-            end = [datetimeoffset][TimeZoneInfo]::ConvertTimeToUtc($day.AddMinutes(136), $zone)
+            start = [datetimeoffset][TimeZoneInfo]::ConvertTimeToUtc($day.AddMinutes($first), $zone)
+            end = [datetimeoffset][TimeZoneInfo]::ConvertTimeToUtc($day.AddMinutes($until), $zone)
         }
     }
 }
@@ -145,24 +149,30 @@ function Get-WatchdogTaskTimes($Task, [string]$FullName, [string]$Match, [array]
     # expression characters even for the named data field.
     if ($FullName -cnotmatch '\A\\[a-zA-Z0-9 ._\\-]{1,240}\z') { return $item }
     try {
-        $filter = @{
-            ProviderName = 'Microsoft-Windows-TaskScheduler'
-            LogName = 'Microsoft-Windows-TaskScheduler/Operational'
-            TaskName = $FullName
-            Id = @(100, 102)
-            StartTime = [datetime]'2026-11-01T06:30:00Z'
-            EndTime = [datetime]'2026-12-23T14:38:00Z'
+        # Use one selector per window so events on other dates cannot
+        # consume the shared row limit. Get-WinEvent includes EndTime.
+        $windows = Get-IncidentWindows -History
+        $provider = 'Microsoft-Windows-TaskScheduler'
+        $ids = @(100, 102)
+        [hashtable[]]$filters = foreach ($window in $windows) {
+            @{
+                ProviderName = $provider
+                LogName = 'Microsoft-Windows-TaskScheduler/Operational'
+                TaskName = $FullName
+                Id = $ids
+                StartTime = $window.start.UtcDateTime
+                EndTime = $window.end.UtcDateTime.AddTicks(-1)
+            }
         }
-        $rows = @(Get-WinEvent -FilterHashtable $filter -MaxEvents 129 -ErrorAction Stop)
+        $rows = @(Get-WinEvent -FilterHashtable $filters -MaxEvents 129 -ErrorAction Stop)
         $times = @()
         foreach ($event in $rows) {
-            if ($event.ProviderName -cne $filter.ProviderName -or $event.Id -notin $filter.Id -or
-                $event.TimeCreated -isnot [datetime] -or $event.TimeCreated -lt $filter.StartTime -or
-                $event.TimeCreated -gt $filter.EndTime -or $event.Properties[0].Value -cne $FullName) { continue }
+            if ($event.ProviderName -cne $provider -or $event.Id -notin $ids -or
+                $event.TimeCreated -isnot [datetime] -or $event.Properties[0].Value -cne $FullName) { continue }
             $instant = $event.TimeCreated.ToUniversalTime()
-            $pacific = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId($instant, 'Pacific Standard Time')
-            if ($pacific.Hour -ge 4 -or ($pacific.DayOfWeek -ne 'Sunday' -and
-                $pacific.ToString('yyyy-MM-dd') -notin '2026-11-28','2026-12-17')) { continue }
+            if (!$windows.Where({
+                $instant -ge $_.start.UtcDateTime -and $instant -lt $_.end.UtcDateTime
+            }, 'First').Count) { continue }
             $times += "$([int]$event.Id) $($instant.ToString('o'))"
         }
         $item.events = $times
