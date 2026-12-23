@@ -15,7 +15,9 @@ Open work only. Maintenance rules: [task-driven development](.llm/skills/task-dr
   activation can invalidate an incumbent seat.
 - Shared-seat capacity (#83): prove independent returnable identities and both
   return orders before deciding capacity or slot-aware state changes.
-- Queue fairness (#53): measure live two-runner load before changing admission.
+- Queue fairness (#53): measure stranded jobs after the reaper change. Test
+  how to request an earlier scan when a new job waits on its own runner.
+  Runner assignment before lock admission still needs a fair scheduling design.
 - Platform cleanup (#153, #229, #231, #249): collect native/container canary and
   macOS signing evidence; authorize the exact Darwin-capable release separately.
 - Operational canaries (#29): obtain deliberate-failure and seven-day monitoring

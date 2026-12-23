@@ -840,8 +840,10 @@ reaping uses a stable group with `cancel-in-progress: false`; proof-bearing
 recovery uses a separate workflow with no automatic concurrency cancellation.
 A new schedule cannot cancel running or pending recovery; concurrent state
 attempts remain inside the existing compare-and-swap retry contract. Before
-routine queue cleanup, scheduled reaping evaluates the capacity-critical
-holders and checkpoints any proven stale-holder transition. A bounded
+routine queue cleanup, the reaper checks the holders from its initial read.
+It saves each proven transition before checking the next holder in the same
+run. A conflict requires the same holder version, including the job ID and
+run attempt. A missing or unknown workflow status fails the scan. A bounded
 eight-minute status-scan deadline leaves a separate one-minute write budget
 inside the workflow's ten-minute timeout. If the scan deadline expires, every
 unverified holder, reservation, and queue entry remains unchanged; a completed

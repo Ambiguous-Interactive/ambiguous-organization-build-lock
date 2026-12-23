@@ -710,7 +710,8 @@ After any cancellation:
 ## Monitoring and drift
 
 The scheduled reaper confirms terminal workflow runs and applies schema-5
-recovery semantics. It keeps state unchanged when run status cannot be proven.
+recovery semantics. When a run is unavailable, it retains the affected
+holder before lease expiry. Earlier checkpoints remain in effect.
 The requested five-minute cron is not a guaranteed delivery cadence. GitHub
 schedule delivery is best effort; the current observed delivery can be tens of
 minutes late.
@@ -831,16 +832,20 @@ retry and exact-ID fencing.
 If run status is unavailable before lease expiry, the reaper summary counts
 the holders kept with unproven status. It does not claim that no stale state
 exists. The count has a fixed-size format and includes no holder identities.
-Scheduled reaping is capacity-first. It evaluates holders before routine queue
-cleanup and commits a proven stale-holder quarantine/reap immediately, leaving
-the FIFO unchanged for the next five-minute run. Status scanning has an
-eight-minute deadline, while state writes share a separate nine-minute total
-deadline inside the workflow's ten-minute timeout. A timed-out lookup never
-proves cleanup:
-the current and all unscanned identities remain in their original order. If a
-completed queue entry was already proven within the scanned FIFO prefix, that
-bounded cleanup is checkpointed and the action still fails red to make the
-incomplete scan operator-visible.
+The reaper checks the original holders before routine queue cleanup. It
+saves each proven quarantine before checking the next holder in the same
+run. On a write conflict it checks the full holder version again. It leaves
+new or replaced holders for a later scan. A capacity checkpoint leaves the
+FIFO for a later run.
+
+Status reads share an eight-minute deadline. Writes have a nine-minute total
+deadline inside the ten-minute workflow limit. A timeout or an invalid
+workflow status fails the scan. Earlier checkpoints still apply. Check the
+last saved state and run the reaper again after the read fault clears.
+
+If a queue lookup times out, the reaper saves the completed entries it
+already proved in the FIFO prefix. It then fails the scan. An invalid run
+status stops queue processing before the reaper writes that prefix.
 
 Job-level proof is the numeric Actions job ID recorded by acquire after finding
 exactly one active job on the declared runner. Never substitute a timestamp

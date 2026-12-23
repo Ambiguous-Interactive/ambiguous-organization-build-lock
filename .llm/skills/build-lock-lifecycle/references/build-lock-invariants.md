@@ -14,7 +14,10 @@
 - Stale ownership is handled by the scheduled reaper, not opportunistic
   admission.
 - Scheduled reaping evaluates and checkpoints capacity-critical ownership
-  before routine queue cleanup. Its status reads and CAS reconciliation use
+  before routine queue cleanup. Save each proven holder change before the
+  next lookup. Continue with the remaining original versions in the same scan.
+  Missing or unrecognized run status cannot prove terminal ownership.
+  Its status reads and CAS reconciliation use
   internal deadlines shorter than the outer workflow timeout; unverified
   identities remain unchanged, while a partial safe checkpoint fails visibly.
 - Job-level stale proof requires a recorded numeric Actions job ID bound to the
