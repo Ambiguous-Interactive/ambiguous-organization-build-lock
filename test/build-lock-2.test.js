@@ -782,9 +782,186 @@ test("scheduled reap reserves bounded checkpoint time before the workflow timeou
 });
 
 
-test("scheduled reap checkpoints a proven stale holder before later holder scans", async () => {
+test("scheduled reap saves each terminal holder before it reads the next one", async (t) => {
+  const first = { ...withRunner(semaphoreHolder("first/repo", "201", "completed"), "runner-a"), jobId: "16" };
+  const second = { ...withRunner(semaphoreHolder("second/repo", "202", "completed"), "runner-b"), jobId: "17" };
+  const queued = withRunner(semaphoreQueueEntry("waiting/repo", "203", "queued"), "runner-b");
+  const additional = withRunner(semaphoreQueueEntry("waiting/repo", "204", "queued"), "runner-a");
+  const incident = accountIncident();
+  for (const scenario of [
+    "both", "active sibling", "changed job", "concurrent queue", "ambiguous first write",
+    "bad status", "missing checkpoint SHA", "missing final SHA", "replaced after first conflict",
+    "ambiguous replaced holder", "ambiguous saved holder",
+    "ambiguous replaced attempt in schema 3", "ambiguous replaced job in schema 3"
+  ]) {
+    await t.test(scenario, async () => {
+      const replaced = scenario.startsWith("ambiguous replaced");
+      const replacement = scenario.includes("replaced job") ? { ...first, jobId: "19" } : { ...first, runAttempt: "2" };
+      const initial = (holder) => scenario.endsWith("schema 3")
+        ? { ...semaphoreState([holder, second], [queued]), schemaVersion: 3 }
+        : accountHealthState([holder, second], [queued], [], incident);
+      const active = ["active sibling", "missing checkpoint SHA", "ambiguous saved holder"].includes(scenario) || replaced;
+      let state = initial(first);
+      let sha = "original";
+      const operations = [];
+      const commits = [];
+      const fetch = async (url, options) => {
+        const { pathname } = new URL(url);
+        if (pathname === "/repos/o/r/git/ref/heads/lock-state") {
+          return jsonResponse(200, { object: { sha: "branch-sha" } });
+        }
+        if (pathname === SEMAPHORE_STATE_PATH) {
+          if (options.method !== "PUT") {
+            return base64Content(state, sha);
+          }
+          const body = JSON.parse(options.body);
+          if (body.sha !== sha) {
+            assert.ok(scenario.startsWith("ambiguous"));
+            return jsonResponse(409, { message: "sha changed" });
+          }
+          operations.push("write");
+          if (sha === "original" && replaced) {
+            state = initial(replacement);
+            sha = "concurrent";
+            return jsonResponse(500, { message: "write failed" });
+          }
+          if (sha === "original" && scenario === "replaced after first conflict") {
+            state = accountHealthState([first, { ...second, runAttempt: "2" }], [queued, additional], [], incident);
+            sha = "concurrent";
+            return jsonResponse(409, { message: "sha changed" });
+          }
+          if (sha === "saved-1" && ["changed job", "concurrent queue"].includes(scenario)) {
+            const current = scenario === "changed job" ? { ...second, jobId: "18" } : second;
+            state = accountHealthState([current], [queued, additional], state.reservations, incident);
+            sha = "concurrent";
+            return jsonResponse(409, { message: "sha changed" });
+          }
+          state = JSON.parse(Buffer.from(body.content, "base64").toString("utf8"));
+          commits.push(state);
+          sha = `saved-${commits.length}`;
+          if (scenario === "missing checkpoint SHA" || (scenario === "missing final SHA" && commits.length === 2)) {
+            return jsonResponse(200, { content: {} });
+          }
+          if (scenario.startsWith("ambiguous") && commits.length === 1) {
+            return jsonResponse(500, { message: "response lost" });
+          }
+          return jsonResponse(200, { content: { sha } });
+        }
+        if (pathname === "/repos/first/repo/actions/runs/201") {
+          operations.push("first");
+          return jsonResponse(200, { id: 201, status: "completed", run_attempt: 1 });
+        }
+        if (pathname === "/repos/second/repo/actions/runs/202") {
+          operations.push("second");
+          return jsonResponse(200, { status: scenario === "bad status" ? "unknown" : "in_progress", run_attempt: 1 });
+        }
+        if (pathname === "/repos/second/repo/actions/runs/202/attempts/1/jobs") {
+          return jsonResponse(200, { total_count: 1, jobs: [
+            { id: 17, run_id: 202, run_attempt: "1", runner_name: "runner-b", status: active ? "in_progress" : "completed" }
+          ] });
+        }
+        throw new Error(`Unexpected request ${pathname}`);
+      };
+      await withTempFile(async (outputFile) => {
+        await withActionEnv({ ...semaphoreActionEnv, GITHUB_OUTPUT: outputFile }, () =>
+          withImmediateTimers(() => withMockedFetch(fetch, async () => {
+            if (scenario === "bad status") {
+              await assert.rejects(() => reap(semaphoreConfig()), /unrecognized workflow run status/);
+            } else if (scenario === "missing checkpoint SHA" || scenario === "missing final SHA") {
+              await assert.rejects(() => reap(semaphoreConfig()), /missing lock state SHA/);
+            } else {
+              await reap(semaphoreConfig());
+            }
+          }))
+        );
+        assert.deepEqual(readEnvironmentFile(outputFile), scenario === "missing checkpoint SHA" ? {} : {
+          reaped: String(!replaced), "state-sha": scenario === "missing final SHA" ? "saved-1" : sha
+        });
+      });
+      if (replaced) {
+        assert.deepEqual(operations, ["first", "write", "second"]);
+        assert.equal(commits.length, 0);
+        assert.deepEqual(state, initial(replacement));
+        return;
+      }
+      if (scenario === "replaced after first conflict") {
+        assert.deepEqual(operations, ["first", "write", "write"]);
+        assert.deepEqual(state.holders, [{ ...second, runAttempt: "2" }]);
+        assert.deepEqual(state.queue, [queued, additional]);
+        assert.deepEqual(state.reservations.map((row) => row.runnerId), ["runner-a"]);
+        return;
+      }
+      assert.deepEqual(operations.slice(0, 3), scenario === "missing checkpoint SHA"
+        ? ["first", "write"] : ["first", "write", "second"]);
+      assert.deepEqual(commits[0].holder, second);
+      assert.deepEqual(commits[0].reservations.map((row) => row.runnerId), ["runner-a"]);
+      const keepSecond = active || ["bad status", "changed job"].includes(scenario);
+      assert.equal(commits.length, keepSecond ? 1 : 2);
+      assert.deepEqual(state.holders, scenario === "changed job" ? [{ ...second, jobId: "18" }] : keepSecond ? [second] : []);
+      assert.deepEqual(state.holder, state.holders[0] || null);
+      assert.deepEqual(state.queue, ["changed job", "concurrent queue"].includes(scenario) ? [queued, additional] : [queued]);
+      assert.deepEqual(state.activeIncident, incident);
+      assert.deepEqual(state.reservations.map((row) => row.runnerId), keepSecond ? ["runner-a"] : ["runner-a", "runner-b"]);
+      assert.ok(state.reservations.every((row) => row.state === "quarantine"));
+      assert.equal(state.reservations[0].reservationId, commits[0].reservations[0].reservationId);
+    });
+  }
+});
+
+test("missing or malformed run status cannot retire ownership, even after lease expiry", async () => {
+  const holder = { ...semaphoreHolder("holder/repo", "201", "editmode"), expiresAt: "2000-01-01T00:00:00Z" };
+  for (const status of [undefined, null, "", "new_status", ["completed"]]) {
+    await withMockedFetch(async () => jsonResponse(200, { status }), async () => {
+      await assert.rejects(() => evaluateStale(holder, "reader"), /unrecognized workflow run status/);
+      await assert.rejects(() => queueEntryIsFinished(holder, "reader"), /unrecognized workflow run status/);
+    });
+  }
+});
+
+test("invalid run identity cannot retire a holder or queue entry", async (t) => {
+  for (const [name, attempt, run] of [
+    ["missing rerun attempt", "2", { status: "completed" }],
+    ["wrong run", "1", { id: 202, status: "completed", run_attempt: 1 }],
+    ["array run ID", "1", { id: [201], status: "completed", run_attempt: 1 }],
+    ["older completion", "2", { status: "completed", run_attempt: 1 }],
+    ["older active attempt", "2", { status: "in_progress", run_attempt: "1" }],
+    ["array", "1", { status: "in_progress", run_attempt: [2] }],
+    ["null", "1", { status: "completed", run_attempt: null }],
+    ["leading zero", "1", { status: "completed", run_attempt: "01" }],
+    ["unsafe integer", "1", { status: "in_progress", run_attempt: Number.MAX_SAFE_INTEGER + 1 }]
+  ]) {
+    await t.test(name, async () => {
+      const holder = { ...semaphoreHolder("holder/repo", "201", "editmode"), runAttempt: attempt };
+      const entry = { ...semaphoreQueueEntry("holder/repo", "201", "editmode"), runAttempt: attempt };
+      await withMockedFetch(async () => jsonResponse(200, run), async () => {
+        await assert.rejects(() => evaluateStale(holder, "reader"), /workflow run (attempt|ID)/);
+        await assert.rejects(() => queueEntryIsFinished(entry, "reader"), /workflow run (attempt|ID)/);
+      });
+    });
+  }
+});
+
+test("scheduled reap cannot save an unreadable quarantine for a later holder", async () => {
+  const first = withRunner(semaphoreHolder("holder/repo", "201", "first"), "runner-a");
+  for (const field of ["workflow", "job", "runAttempt", "runUrl"]) {
+    const second = withRunner(semaphoreHolder("holder/repo", "202", "second"), "runner-b");
+    delete second[field];
+    const store = accountHealthFetchStore(accountHealthState([first, second]));
+    await withMockedFetch((url, request) => new URL(url).pathname.startsWith("/repos/holder/repo/actions/runs/")
+      ? jsonResponse(200, { status: "completed" }) : store.fetch(url, request), async () => {
+      await assert.rejects(() => reap(semaphoreConfig()), /reservations require/);
+    });
+    assert.equal(store.writes(), 1);
+    const state = normalizeState(store.state(), semaphoreConfig().lockName);
+    assert.deepEqual(state.holders, [{ ...second, [field]: "" }]);
+    assert.deepEqual(state.reservations.map((row) => row.holderId), [first.holderId]);
+  }
+});
+
+test("scheduled reap checkpoints a proven stale holder before a later 401 retry times out", async () => {
   const completed = withRunner(semaphoreHolder("holder/repo", "201", "completed"), "runner-a");
   const ambiguous = withRunner(semaphoreHolder("holder/repo", "202", "ambiguous"), "runner-b");
+  ambiguous.expiresAt = "2000-01-01T00:00:00Z";
   const queued = withRunner(semaphoreQueueEntry("queue/repo", "203", "queued"), "runner-c");
   let state = lifecycleState([completed, ambiguous], [queued]);
   const operations = [];
@@ -810,6 +987,10 @@ test("scheduled reap checkpoints a proven stale holder before later holder scans
           return jsonResponse(200, { status: "completed", conclusion: "success", run_attempt: 1 });
         }
         if (parsed.pathname === "/repos/holder/repo/actions/runs/202") {
+          if (!operations.includes("401")) {
+            operations.push("401");
+            return jsonResponse(401, { message: "Bad credentials" });
+          }
           operations.push("ambiguous-holder");
           return new Promise((_resolve, reject) => {
             options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
@@ -822,10 +1003,10 @@ test("scheduled reap checkpoints a proven stale holder before later holder scans
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
       }, async () => {
-        await reap(semaphoreConfig(), {
+        await withImmediateTimers(() => assert.rejects(() => reap(semaphoreConfig(), {
           scanSignal: scanController.signal,
           writeSignal: AbortSignal.timeout(1_000)
-        });
+        }), /holder scan after checkpoint deadline elapsed/));
       });
     });
 
@@ -834,7 +1015,7 @@ test("scheduled reap checkpoints a proven stale holder before later holder scans
     assert.equal(outputs["state-sha"], "state-after-holder-checkpoint");
   });
 
-  assert.deepEqual(operations, ["completed-holder", "write"]);
+  assert.deepEqual(operations, ["completed-holder", "write", "401", "ambiguous-holder"]);
   assert.deepEqual(state.holders, [ambiguous]);
   assert.equal(state.reservations.length, 1);
   assert.equal(state.reservations[0].holderId, completed.holderId);
@@ -908,6 +1089,31 @@ test("scheduled reap checkpoints proven queue entries before reporting an incomp
   );
 });
 
+
+test("scheduled reap saves the FIFO prefix and fails when the final job retry times out", async () => {
+  const completed = withRunner(semaphoreQueueEntry("queue/repo", "203", "completed"), "runner-a");
+  const tail = { ...withRunner(semaphoreQueueEntry("queue/repo", "204", "tail"), "runner-b"), jobId: "18" };
+  const store = accountHealthFetchStore(lifecycleState([], [completed, tail]));
+  const scan = new AbortController();
+  let jobReads = 0;
+  const fetch = async (url, request) => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith("/runs/203")) return jsonResponse(200, { status: "completed", run_attempt: 1 });
+    if (pathname.endsWith("/runs/204")) return jsonResponse(200, { status: "in_progress", run_attempt: 1 });
+    if (pathname.endsWith("/runs/204/attempts/1/jobs")) {
+      if (++jobReads === 1) return jsonResponse(401, { message: "Bad credentials" });
+      scan.abort(new DOMException("reaper scan budget elapsed", "TimeoutError"));
+      throw scan.signal.reason;
+    }
+    return store.fetch(url, request);
+  };
+  await withActionEnv(semaphoreActionEnv, () => withImmediateTimers(() => withMockedFetch(fetch, () =>
+    assert.rejects(() => reap(semaphoreConfig(), { scanSignal: scan.signal }), /queue scan after checkpoint deadline elapsed/)
+  )));
+  assert.equal(jobReads, 2);
+  assert.equal(store.writes(), 1);
+  assert.deepEqual(store.state().queue, [tail]);
+});
 
 test("scheduled reap batches multiple completed queue entries before a live FIFO tail", async () => {
   const completedFirst = withRunner(semaphoreQueueEntry("queue/repo", "111", "first"), "runner-a");
@@ -2026,7 +2232,7 @@ test("legacy holder-job lookup fails closed without a recorded numeric job ID", 
 });
 
 
-test("exact holder-job lookup retains holders and queue entries with missing or unknown statuses", async (t) => {
+test("exact holder-job lookup retains holders and queue entries with invalid proof", async (t) => {
   const holder = {
     holderId: "owner/repo:123:unity-tests:playmode",
     repository: "owner/repo",
@@ -2043,7 +2249,22 @@ test("exact holder-job lookup retains holders and queue entries with missing or 
   };
   const { acquiredAt: _acquiredAt, expiresAt: _expiresAt, ...queueEntry } = holder;
   const cases = [
+    ...[{ run_id: 999 }, { run_id: [123] }, { run_attempt: 2 }, { run_attempt: [1] }].map((fields) => ({
+      name: `conflicting job metadata ${JSON.stringify(fields)}`,
+      job: { id: 31, runner_name: "runner-a", status: "completed", ...fields },
+      warning: /retaining workflow-run status/
+    })),
+    {
+      name: "a list cannot prove a job ID",
+      job: { id: [31], runner_name: "runner-a", status: "completed" },
+      warning: /found 0 jobs/
+    },
     { name: "missing status", job: { id: 31, runner_name: "runner-a" }, warning: /missing status/ },
+    {
+      name: "a list cannot prove completion",
+      job: { id: 31, runner_name: "runner-a", status: ["completed"] },
+      warning: /invalid status/
+    },
     {
       name: "unknown status",
       job: { id: 31, runner_name: "runner-a", status: "mystery" },
@@ -2194,6 +2415,13 @@ for (const timingCase of currentJobTimingCases) {
 }
 
 
+test("current job lookup cannot record an array as a job ID", async () => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  await withMockedFetch(async () => jsonResponse(200, {
+    total_count: 1, jobs: [{ id: [51], runner_name: "runner-a", status: "in_progress" }]
+  }), async () => assert.equal((await resolveCurrentJob(identity, "github-token")).jobId, ""));
+});
+
 test("current job lookup records no job and no runner wait without a unique active job", async () => {
   const identity = {
     repository: "owner/repo",
@@ -2202,17 +2430,37 @@ test("current job lookup records no job and no runner wait without a unique acti
     runnerId: "runner-a"
   };
 
-  await withMockedFetch(async () => jsonResponse(200, {
-    total_count: 2,
-    jobs: [
-      { id: 51, runner_name: "runner-a", status: "in_progress" },
-      { id: 52, runner_name: "runner-a", status: "in_progress" }
-    ]
-  }), async (logs) => {
-    const resolved = await resolveCurrentJob(identity, "github-token");
-    assert.deepEqual(resolved, { jobId: "", runnerWaitMs: "" });
-    assert.match(logs.join("\n"), /found 2 active jobs/);
-  });
+  for (const id of [52, [52], Number.MAX_SAFE_INTEGER + 1]) {
+    await withMockedFetch(async () => jsonResponse(200, {
+      total_count: 2,
+      jobs: [
+        { id: 51, runner_name: "runner-a", status: "in_progress" },
+        { id, runner_name: "runner-a", status: "in_progress" }
+      ]
+    }), async (logs) => {
+      const resolved = await resolveCurrentJob(identity, "github-token");
+      assert.deepEqual(resolved, { jobId: "", runnerWaitMs: "" });
+      assert.match(logs.join("\n"), /found 2 active jobs/);
+    });
+  }
+});
+
+test("exact job completion requires distinct, valid same-runner job IDs", async (t) => {
+  const holder = { ...withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a"), jobId: "41" };
+  const { acquiredAt: _acquiredAt, expiresAt: _expiresAt, ...entry } = holder;
+  for (const [id, finished] of [[[41], false], [Number.MAX_SAFE_INTEGER + 1, false], [42, true]]) {
+    await t.test(`active sibling ID ${JSON.stringify(id)}`, async () => {
+      const jobs = [
+        { id: 41, runner_name: "runner-a", status: "completed" },
+        { id, runner_name: "runner-a", status: "in_progress" }
+      ];
+      await withMockedFetch(async (url) => jsonResponse(200, new URL(url).pathname.endsWith("/jobs")
+        ? { total_count: jobs.length, jobs } : { status: "in_progress", run_attempt: 1 }), async () => {
+        assert.equal((await evaluateStale(holder, "reader")).stale, finished);
+        assert.equal(await queueEntryIsFinished(entry, "reader"), finished);
+      });
+    });
+  }
 });
 
 
@@ -2672,12 +2920,27 @@ test("schema 3 preserves physical runner identity", () => {
 });
 
 
+test("state normalization rejects array run and runner fields in holders, queues, and reservations", () => {
+  for (const fields of [{ runAttempt: [2] }, { runId: [999] }, { runnerId: ["runner-a"] }]) {
+    const holder = { ...withRunner(semaphoreHolder("other/repo", "999", "first"), "runner-a"), ...fields };
+    for (const state of [
+      lifecycleState([holder]),
+      lifecycleState([], [holder]),
+      lifecycleState([], [], [lifecycleReservation(holder)])
+    ]) {
+      assert.throws(() => normalizeState(state, state.lock), /run (ID|attempt)|runnerId/);
+    }
+  }
+});
+
 test("state normalization rejects malformed optional numeric Actions job IDs", () => {
-  const holder = { ...semaphoreHolder("other/repo", "999", "editmode"), jobId: "01" };
-  assert.throws(
-    () => normalizeState(semaphoreState([holder]), "wallstop-organization-builds"),
-    /invalid numeric Actions job ID/
-  );
+  for (const jobId of ["01", [1], Number.MAX_SAFE_INTEGER + 1]) {
+    const holder = { ...semaphoreHolder("other/repo", "999", "editmode"), jobId };
+    assert.throws(
+      () => normalizeState(semaphoreState([holder]), "wallstop-organization-builds"),
+      /invalid numeric Actions job ID/
+    );
+  }
 });
 
 

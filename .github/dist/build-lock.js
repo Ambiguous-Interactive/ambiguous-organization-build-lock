@@ -1468,6 +1468,13 @@ function incidentFromIdentity(identity, reason) {
   };
 }
 
+function normalizeStoredIdentityField(value, name) {
+  if (value !== undefined && typeof value !== "string" && !Number.isSafeInteger(value)) {
+    throw new Error(`Invalid stored ${name}. Expected a string or an integer.`);
+  }
+  return String(value || "");
+}
+
 function normalizeReservation(reservation) {
   if (!reservation || typeof reservation !== "object" || Array.isArray(reservation)) {
     return null;
@@ -1482,10 +1489,10 @@ function normalizeReservation(reservation) {
     repository: String(reservation.repository || ""),
     workflow: String(reservation.workflow || ""),
     job: String(reservation.job || ""),
-    runId: String(reservation.runId || ""),
-    runAttempt: String(reservation.runAttempt || ""),
+    runId: normalizeStoredIdentityField(reservation.runId, "run ID"),
+    runAttempt: normalizeStoredIdentityField(reservation.runAttempt, "run attempt"),
     runUrl: String(reservation.runUrl || ""),
-    runnerId: String(reservation.runnerId || "").trim(),
+    runnerId: normalizeStoredIdentityField(reservation.runnerId, "runnerId").trim(),
     state,
     reason: String(reservation.reason || ""),
     createdAt: String(reservation.createdAt || "")
@@ -1518,6 +1525,11 @@ function normalizeReservation(reservation) {
   return normalized;
 }
 
+function positiveDecimal(value) {
+  return (typeof value === "string" || Number.isSafeInteger(value)) && /^[1-9][0-9]*$/.test(value)
+    ? String(value) : "";
+}
+
 function normalizeEntry(entry, schemaVersion = DEFAULT_SCHEMA_VERSION) {
   if (!entry || typeof entry !== "object") {
     return null;
@@ -1527,20 +1539,20 @@ function normalizeEntry(entry, schemaVersion = DEFAULT_SCHEMA_VERSION) {
     repository: String(entry.repository || ""),
     workflow: String(entry.workflow || ""),
     job: String(entry.job || ""),
-    runId: String(entry.runId || ""),
-    runAttempt: String(entry.runAttempt || ""),
+    runId: normalizeStoredIdentityField(entry.runId, "run ID"),
+    runAttempt: normalizeStoredIdentityField(entry.runAttempt, "run attempt"),
     runUrl: String(entry.runUrl || ""),
     queuedAt: String(entry.queuedAt || entry.acquiredAt || nowIso())
   };
   if (schemaVersion >= 3) {
-    normalized.runnerId = String(entry.runnerId || "").trim();
+    normalized.runnerId = normalizeStoredIdentityField(entry.runnerId, "runnerId").trim();
     if (!normalized.runnerId) {
       throw new Error(`Schema ${schemaVersion} entry ${normalized.holderId || "<unknown>"} is missing runnerId.`);
     }
   }
   if (Object.hasOwn(entry, "jobId")) {
-    normalized.jobId = String(entry.jobId || "");
-    if (!/^[1-9][0-9]*$/.test(normalized.jobId)) {
+    normalized.jobId = positiveDecimal(entry.jobId);
+    if (!normalized.jobId) {
       throw new Error(
         `Schema ${schemaVersion} entry ${normalized.holderId || "<unknown>"} has an invalid numeric Actions job ID.`
       );
@@ -2146,6 +2158,18 @@ function jobRunnerWaitMs(job) {
   return String(waitMs);
 }
 
+function matchesRunField(record, field, expected) {
+  if (!Object.hasOwn(record, field)) {
+    return true;
+  }
+  const value = positiveDecimal(record[field]);
+  return value !== "" && value === expected;
+}
+
+function matchesJobRun(job, identity) {
+  return matchesRunField(job, "run_id", identity.runId) && matchesRunField(job, "run_attempt", identity.runAttempt);
+}
+
 async function resolveCurrentJob(identity, authToken, options = {}) {
   const unresolved = { jobId: "", runnerWaitMs: "" };
   if (
@@ -2173,13 +2197,9 @@ async function resolveCurrentJob(identity, authToken, options = {}) {
   }
 
   const matchingJobs = jobs.filter(
-    (job) =>
-      job &&
-      job.runner_name === identity.runnerId &&
-      isActiveRunStatus(job.status) &&
-      /^[1-9][0-9]*$/.test(String(job.id || ""))
+    (job) => job && job.runner_name === identity.runnerId && isActiveRunStatus(job.status)
   );
-  if (matchingJobs.length !== 1) {
+  if (matchingJobs.length !== 1 || !positiveDecimal(matchingJobs[0].id) || !matchesJobRun(matchingJobs[0], identity)) {
     console.log(
       `::warning::Current numeric Actions job lookup for ${identity.repository}/${identity.runId} found ` +
         `${matchingJobs.length} active jobs on runner ${identity.runnerId}; the scheduled reaper will retain this ` +
@@ -2190,7 +2210,7 @@ async function resolveCurrentJob(identity, authToken, options = {}) {
   return { jobId: String(matchingJobs[0].id), runnerWaitMs: jobRunnerWaitMs(matchingJobs[0]) };
 }
 
-async function getRunStatus(repository, runId, authToken, options = {}) {
+async function getRunStatus({ repository, runId, runAttempt }, authToken, options = {}) {
   const parsed = parseRepository(repository);
   try {
     const run = await api(
@@ -2200,16 +2220,33 @@ async function getRunStatus(repository, runId, authToken, options = {}) {
       authToken,
       options.apiOptions
     );
+    if (!run || (!isActiveRunStatus(run.status) && run.status !== "completed")) {
+      throw new Error(`Missing or unrecognized workflow run status for ${repository}/${runId}.`);
+    }
+    if (!matchesRunField(run, "id", runId)) {
+      throw new Error(`Invalid or mismatched workflow run ID for ${repository}/${runId}.`);
+    }
+    const reportedAttempt = positiveDecimal(run.run_attempt);
+    const storedAttempt = positiveDecimal(runAttempt);
+    const checkAttempt = Object.hasOwn(run, "run_attempt") || (runAttempt && storedAttempt !== "1");
+    if (checkAttempt && (
+      !reportedAttempt || !storedAttempt || BigInt(reportedAttempt) < BigInt(storedAttempt)
+    )) {
+      throw new Error(`Invalid or older workflow run attempt for ${repository}/${runId}.`);
+    }
     return {
       known: true,
-      status: run.status || "",
+      status: run.status,
       conclusion: run.conclusion || "",
-      runAttempt: String(run.run_attempt || "")
+      runAttempt: reportedAttempt
     };
   } catch (error) {
+    // Retry exhaustion can carry a previous 401 even when a timeout ended the lookup.
+    throwIfAborted(options.apiOptions?.signal);
     if (error.status === 404) {
       try {
         await api("GET", `/repos/${parsed.owner}/${parsed.repo}`, undefined, authToken, options.apiOptions);
+        throwIfAborted(options.apiOptions?.signal);
       } catch (repoError) {
         if (repoError.status === 403 || repoError.status === 404) {
           throw new Error(
@@ -2266,6 +2303,7 @@ async function getIdentityJobStatus(identity, observedAt, authToken, options = {
   try {
     jobs = await getRunAttemptJobs(identity, authToken, options);
   } catch (error) {
+    throwIfAborted(options.apiOptions?.signal);
     if (error.status === 401 || error.status === 404) {
       console.log(
         `::warning::Exact holder-job lookup for ${identity.repository}/${identity.runId} ` +
@@ -2282,13 +2320,10 @@ async function getIdentityJobStatus(identity, observedAt, authToken, options = {
     throw error;
   }
 
-  const matchingJobs = jobs.filter(
-    (job) =>
-      job &&
-      String(job.id || "") === identity.jobId &&
-      job.runner_name === identity.runnerId
-  );
-  if (matchingJobs.length !== 1) {
+  // A malformed ID on this runner may hide another row for the recorded job.
+  const runnerJobs = jobs.filter((job) => job && job.runner_name === identity.runnerId);
+  const matchingJobs = runnerJobs.filter((job) => positiveDecimal(job.id) === identity.jobId);
+  if (matchingJobs.length !== 1 || runnerJobs.some((job) => !positiveDecimal(job.id) || !matchesJobRun(job, identity))) {
     console.log(
       `::warning::Exact holder-job lookup for ${identity.repository}/${identity.runId} found ` +
         `${matchingJobs.length} jobs with ID ${identity.jobId} on runner ${identity.runnerId}; ` +
@@ -2298,11 +2333,13 @@ async function getIdentityJobStatus(identity, observedAt, authToken, options = {
   }
 
   const job = matchingJobs[0];
-  const status = String(job.status || "");
+  const status = job.status;
   if (!isActiveRunStatus(status) && status !== "completed") {
+    const reason = !status ? "a missing status"
+      : typeof status === "string" ? `unrecognized status ${oneLine(status)}` : "an invalid status";
     console.log(
       `::warning::Exact holder-job lookup for ${identity.repository}/${identity.runId} returned ` +
-        `${status ? `unrecognized status ${status}` : "a missing status"} for job ${identity.jobId}; ` +
+        `${reason} for job ${identity.jobId}; ` +
         "retaining workflow-run status as the fail-closed fallback."
     );
     return { known: false, status: "", conclusion: "", jobId: "" };
@@ -2311,7 +2348,7 @@ async function getIdentityJobStatus(identity, observedAt, authToken, options = {
     known: true,
     status,
     conclusion: job.conclusion || "",
-    jobId: String(job.id || "")
+    jobId: identity.jobId
   };
 }
 
@@ -2325,7 +2362,7 @@ async function evaluateStale(holder, authToken, options = {}) {
   if (!holder) {
     return { stale: true, reason: "no holder" };
   }
-  const status = await getRunStatus(holder.repository, holder.runId, authToken, options);
+  const status = await getRunStatus(holder, authToken, options);
   if (status.known) {
     if (isActiveRunStatus(status.status)) {
       if (
@@ -2356,7 +2393,7 @@ async function evaluateStale(holder, authToken, options = {}) {
 }
 
 async function queueEntryIsFinished(entry, authToken, options = {}) {
-  const status = await getRunStatus(entry.repository, entry.runId, authToken, options);
+  const status = await getRunStatus(entry, authToken, options);
   if (!status.known) {
     return false;
   }
@@ -4357,21 +4394,139 @@ function sameReapReservationVersion(candidate, proven) {
   ].every((field) => String(candidate[field] || "") === String(proven[field] || ""));
 }
 
+function requireCheckpointSha(sha) {
+  if (typeof sha !== "string" || !sha.trim()) {
+    throw new Error("Cannot checkpoint with a missing lock state SHA.");
+  }
+}
+
 async function retryReapCheckpoint(config, message, apiOptions, applyProvenChanges) {
   let ambiguous = false;
   for (let attempts = 2; attempts <= 10; attempts++) {
     await sleep(jitter(1000), { signal: apiOptions.signal });
     const { state, sha } = await readState(config, { apiOptions });
     if (!applyProvenChanges(state)) {
-      return { conflict: false, sha: sha || "", changed: false, ambiguous };
+      return { conflict: false, sha: sha || "", changed: false, ambiguous, state };
     }
+    requireCheckpointSha(sha);
     const write = await writeState(config, sha, state, message, { apiOptions });
     if (!write.conflict) {
-      return { ...write, changed: true, ambiguous };
+      return { ...write, changed: true, ambiguous, state };
     }
     ambiguous = ambiguous || Boolean(write.ambiguous);
   }
   throw new Error(`Failed to checkpoint reap of ${config.lockName} after repeated CAS conflicts.`);
+}
+
+// Scan the original set once. Save each proven transition before the next
+// lookup, which can consume the rest of the scan budget. After a conflict,
+// continue only from the snapshot paired with the reconciled file SHA.
+async function reapCapacity(config, snapshot, expiredCooldowns, scanApiOptions, writeApiOptions) {
+  const { schemaVersion } = snapshot.state;
+  const candidates = snapshot.state.holders.slice();
+  const message = `Reap capacity-critical stale state for ${config.lockName}`;
+  let lastCheckpoint = null;
+  let reaped = false;
+  let unprovenHolders = 0;
+
+  async function checkpoint(holder, reason) {
+    const reservation = holder && schemaVersion >= 4
+      ? normalizeReservation(reservationFromHolder(holder, "quarantine", `scheduled stale reaping: ${reason}`))
+      : null;
+    const expired = lastCheckpoint ? [] : expiredCooldowns;
+    function apply(current) {
+      if (current.schemaVersion !== schemaVersion) {
+        throw new Error("Lock schema changed during the holder scan. Run the reaper again.");
+      }
+      let changed = false;
+      if (expired.length) {
+        const before = current.reservations.length;
+        current.reservations = current.reservations.filter(
+          (candidate) => !expired.some((entry) => sameReapReservationVersion(candidate, entry))
+        );
+        changed = before !== current.reservations.length;
+      }
+      if (holder) {
+        const index = current.holders.findIndex((candidate) => sameReapRunVersion(candidate, holder));
+        if (index !== -1) {
+          current.holders.splice(index, 1);
+          if (reservation) {
+            current.reservations.push(reservation);
+          }
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    // The initial read already pruned expired cooldowns. A retry must
+    // remove only the exact versions from that read.
+    requireCheckpointSha(snapshot.sha);
+    apply(snapshot.state);
+    let write = await writeState(config, snapshot.sha, snapshot.state, message, { apiOptions: writeApiOptions });
+    let ambiguous = false;
+    if (write.conflict) {
+      ambiguous = write.ambiguous;
+      write = await retryReapCheckpoint(config, message, writeApiOptions, apply);
+      ambiguous ||= write.ambiguous;
+      snapshot.state = write.state;
+    }
+    requireCheckpointSha(write.sha);
+    reaped ||= write.changed !== false || (ambiguous && (reservation
+      ? snapshot.state.reservations.some((candidate) => sameReapReservationVersion(candidate, reservation))
+      : !holder || !snapshot.state.holders.some((candidate) => candidate.holderId === holder.holderId)));
+    snapshot.sha = write.sha;
+    lastCheckpoint = write;
+  }
+
+  const { signal } = scanApiOptions;
+  try {
+    for (const holder of candidates) {
+      if (!snapshot.state.holders.some((candidate) => sameReapRunVersion(candidate, holder))) {
+        continue;
+      }
+      let stale;
+      try {
+        stale = await evaluateStale(
+          holder, reaperEvidenceToken(config, holder.repository), { apiOptions: scanApiOptions }
+        );
+      } catch (error) {
+        if (reapDeadlineElapsed(error, signal)) {
+          break;
+        }
+        throw error;
+      }
+      if (stale.stale) {
+        console.log(`${schemaVersion >= 4 ? "Quarantining" : "Reaping"} holder ${holder.holderId}: ${stale.reason}.`);
+        await checkpoint(holder, stale.reason);
+      } else {
+        console.log(`Keeping holder ${holder.holderId}: ${stale.reason}.`);
+        if (stale.reason === "holder status unavailable before lease expiry") {
+          unprovenHolders++;
+        }
+      }
+      if (signal.aborted) {
+        break;
+      }
+    }
+    if (!lastCheckpoint && expiredCooldowns.length) {
+      await checkpoint();
+    }
+    if (signal.aborted) {
+      throw reapDeadlineError(lastCheckpoint ? "holder scan after checkpoint" : "holder scan");
+    }
+    return Boolean(lastCheckpoint);
+  } finally {
+    if (unprovenHolders) {
+      appendSummary(`Kept ${unprovenHolders} holder(s) whose run status is unavailable before lease expiry. Their hold remains unchanged.`);
+    }
+    if (lastCheckpoint) {
+      writeReapOutputs({ reaped, stateSha: lastCheckpoint.sha });
+      appendSummary(reaped
+        ? `Checkpointed capacity for ${config.lockName}. This scan did not change the queue.`
+        : `Skipped stale holder checkpoint for ${config.lockName}. The proven version changed.`);
+    }
+  }
 }
 
 // Issue #387: consumers and operators need to ask whether an incident or a
@@ -4699,127 +4854,9 @@ async function reap(config, options = {}) {
       console.log("::endgroup::");
       return;
     }
-    let holderReaped = false;
-    let holderScanIncomplete = false;
-    let unprovenHolders = 0;
-    const provenHolderChanges = [];
-    const keptHolders = [];
-    for (let index = 0; index < state.holders.length; index++) {
-      const holder = state.holders[index];
-      let stale;
-      try {
-        stale = await evaluateStale(
-          holder, reaperEvidenceToken(config, holder.repository), { apiOptions: scanApiOptions }
-        );
-      } catch (error) {
-        if (reapDeadlineElapsed(error, scanSignal)) {
-          keptHolders.push(...state.holders.slice(index));
-          state.holders = keptHolders;
-          holderScanIncomplete = true;
-          break;
-        }
-        throw error;
-      }
-      if (stale.stale) {
-        console.log(`${state.schemaVersion >= 4 ? "Quarantining" : "Reaping"} holder ${holder.holderId}: ${stale.reason}.`);
-        holderReaped = true;
-        const reservation = state.schemaVersion >= 4
-          ? reservationFromHolder(holder, "quarantine", `scheduled stale reaping: ${stale.reason}`)
-          : null;
-        provenHolderChanges.push({ holder: structuredClone(holder), reservation });
-        if (state.schemaVersion >= 4) {
-          state.reservations.push(reservation);
-        }
-        keptHolders.push(...state.holders.slice(index + 1));
-        holderScanIncomplete = Boolean(scanSignal && scanSignal.aborted);
-        break;
-      } else {
-        console.log(`Keeping holder ${holder.holderId}: ${stale.reason}.`);
-        if (stale.reason === "holder status unavailable before lease expiry") {
-          unprovenHolders++;
-        }
-        keptHolders.push(holder);
-      }
-    }
-    state.holders = keptHolders;
-    if (unprovenHolders) {
-      appendSummary(`Kept ${unprovenHolders} holder(s) whose run status is unavailable before lease expiry. Their hold remains unchanged.`);
-    }
-
-    // Capacity-critical ownership is checkpointed before routine queue cleanup.
-    // A large FIFO must never consume the outer workflow budget before a proven
-    // terminal holder is quarantined/reaped and capacity recovery is persisted.
-    if (holderReaped || expiredCooldowns.length > 0) {
-      const checkpointMessage = `Reap capacity-critical stale state for ${config.lockName}`;
-      let write = await writeState(
-        config,
-        sha,
-        state,
-        checkpointMessage,
-        { apiOptions: writeApiOptions() }
-      );
-      if (write.conflict) {
-        if (write.ambiguous) {
-          ambiguousReap = true;
-        }
-        const expiredCooldownVersions = expiredCooldowns.map((reservation) => structuredClone(reservation));
-        write = await retryReapCheckpoint(
-          config,
-          checkpointMessage,
-          writeApiOptions(),
-          (freshState) => {
-            let changed = false;
-            if (freshState.schemaVersion >= 4 && expiredCooldownVersions.length) {
-              const beforeReservations = freshState.reservations.length;
-              freshState.reservations = freshState.reservations.filter(
-                (candidate) =>
-                  !expiredCooldownVersions.some((proven) => sameReapReservationVersion(candidate, proven))
-              );
-              changed = freshState.reservations.length !== beforeReservations;
-            }
-            for (const proven of provenHolderChanges) {
-              const holderIndex = freshState.holders.findIndex(
-                (candidate) => sameReapRunVersion(candidate, proven.holder)
-              );
-              if (holderIndex === -1) {
-                continue;
-              }
-              freshState.holders.splice(holderIndex, 1);
-              if (
-                freshState.schemaVersion >= 4 &&
-                proven.reservation &&
-                !freshState.reservations.some(
-                  (candidate) => candidate.reservationId === proven.reservation.reservationId
-                )
-              ) {
-                freshState.reservations.push(structuredClone(proven.reservation));
-              }
-              changed = true;
-            }
-            return changed;
-          }
-        );
-        ambiguousReap = ambiguousReap || Boolean(write.ambiguous);
-      }
-      const checkpointApplied = write.changed !== false || ambiguousReap;
-      writeReapOutputs({ reaped: checkpointApplied, stateSha: write.sha });
-      appendSummary(
-        !checkpointApplied
-          ? `Skipped stale holder checkpoint for ${config.lockName}; fresh state no longer matched the proven version.`
-          : holderScanIncomplete
-          ? `Checkpointed capacity-critical stale state for ${config.lockName}, but the bounded holder scan did not finish.`
-          : holderReaped
-          ? `Reaped capacity-critical stale state for ${config.lockName}.`
-          : `Pruned expired cooldowns for ${config.lockName}. No stale holder was proven.`
-      );
-      if (holderScanIncomplete) {
-        throw reapDeadlineError("holder scan after checkpoint");
-      }
+    if (await reapCapacity(config, { state, sha }, expiredCooldowns, scanApiOptions, writeApiOptions())) {
       console.log("::endgroup::");
       return;
-    }
-    if (holderScanIncomplete) {
-      throw reapDeadlineError("holder scan");
     }
 
     // Auto-recover stale quarantines (issue #61). A quarantine tied to an ephemeral
