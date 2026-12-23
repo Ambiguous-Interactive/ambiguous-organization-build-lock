@@ -109,6 +109,9 @@ test("authorization opens on every run so a failed attempt is retried", () => {
   const stepHeader = workflowText.slice(stepStart, stepEnd);
   assert.doesNotMatch(stepHeader, /^\s*if:/m);
   assert.doesNotMatch(stepHeader, /new_release_published/);
+  assert.ok(workflowText.slice(stepEnd).includes(
+    "PUBLISHED_RELEASE_SHA: ${{ steps.semantic.outputs.new_release_published == 'true' && github.sha || '' }}"
+  ));
 });
 
 test("semantic-release never comments on referenced issues", () => {

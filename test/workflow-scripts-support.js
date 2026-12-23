@@ -984,7 +984,7 @@ function releaseAuthorizationHarness(t, {
     work,
     events,
     shasByTag,
-    run: (version = "") => childProcess.spawnSync("bash", [authorizationScriptPath], {
+    run: (version = "", publishedSha = "") => childProcess.spawnSync("bash", [authorizationScriptPath], {
       cwd: work,
       encoding: "utf8",
       env: {
@@ -992,6 +992,7 @@ function releaseAuthorizationHarness(t, {
         PATH: `${shims}:${process.env.PATH}`,
         GITHUB_REPOSITORY: "Ambiguous-Interactive/ambiguous-organization-build-lock",
         RELEASE_VERSION: version,
+        PUBLISHED_RELEASE_SHA: publishedSha,
         GH_TOKEN: "test-github-token",
         RELEASE_AUTHORIZATION: "test-release-token",
         TEST_EVENTS: events,

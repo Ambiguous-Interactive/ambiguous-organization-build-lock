@@ -64,5 +64,6 @@ jobs:
         run: bash tools/workflows/open-release-authorization-pr.sh
         env:
           RELEASE_VERSION: ${{ steps.semantic.outputs.new_release_version }}
+          PUBLISHED_RELEASE_SHA: ${{ steps.semantic.outputs.new_release_published == 'true' && github.sha || '' }}
           RELEASE_AUTHORIZATION: ${{ steps.release-token.outputs.token }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

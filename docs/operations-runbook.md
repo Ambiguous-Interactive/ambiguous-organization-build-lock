@@ -151,7 +151,13 @@ lifecycle.
 
 Each release authorization PR must update `publishedRelease` and the two
 standard allowlists together. Verify both tags on the remote. The new tag
-must resolve to the proposed commit. Check the previous record against
+must resolve to the proposed commit. For a new release, verify the tag
+against the publishing run's commit. Stop if a cached tag changes
+commits during the fetch. A retry can run on a later main commit.
+Compare that offer to the original publishing run before merge.
+A fresh checkout alone cannot detect an earlier tag change.
+
+Check the previous record against
 the highest stable version tag on an approved lock commit. That commit
 must also have standard return approval. The list order does not establish
 the version. Untagged exceptions do not select a release.

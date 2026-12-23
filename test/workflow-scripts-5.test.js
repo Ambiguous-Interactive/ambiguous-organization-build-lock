@@ -185,6 +185,41 @@ for (const version of ["", "1.15.0"]) {
 }
 
 for (const version of ["", "1.15.0"]) {
+  test(`${version || "discovery"} refuses a release tag moved to another commit after checkout`, (t) => {
+    const harness = releaseAuthorizationHarness(t, {
+      publishedReleases: defaultPublishedReleases(),
+      authorizedTags: ["v1.14.0"]
+    });
+    gitRun(harness.remotePath, "tag", "-f", "v1.15.0", harness.shasByTag.get("v1.12.1"));
+
+    const result = harness.run(version);
+
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /release tag v1\.15\.0 changed commits/);
+    assert.doesNotMatch(fs.readFileSync(harness.events, "utf8"), /gh pr |gh workflow run/);
+    assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
+    assert.equal(gitRun(harness.work, "status", "--porcelain"), "");
+  });
+
+  test(`${version || "discovery"} accepts a new release tag and an updated major alias`, (t) => {
+    const harness = releaseAuthorizationHarness(t, {
+      publishedReleases: defaultPublishedReleases(),
+      authorizedTags: ["v1.14.0"]
+    });
+    const releaseSha = harness.shasByTag.get("v1.15.0");
+    assert.notEqual(gitRun(harness.work, "rev-parse", "HEAD"), releaseSha);
+    gitRun(harness.work, "tag", "-d", "v1.15.0");
+    gitRun(harness.work, "tag", "v1", harness.shasByTag.get("v1.14.0"));
+    gitRun(harness.remotePath, "tag", "v1", releaseSha);
+
+    const result = harness.run(version);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(gitRun(harness.work, "rev-parse", "refs/tags/v1^{commit}"), releaseSha);
+    const facts = gitRun(harness.work, "show", "origin/release-authorization/v1.15.0:docs/operations-facts.json");
+    assert.deepEqual(JSON.parse(facts).publishedRelease, { tag: "v1.15.0", commit: releaseSha });
+  });
+
   test(`${version || "discovery"} refuses a locally cached release tag removed upstream`, (t) => {
     const harness = releaseAuthorizationHarness(t, {
       publishedReleases: defaultPublishedReleases(),
@@ -201,6 +236,40 @@ for (const version of ["", "1.15.0"]) {
     assert.equal(gitRun(harness.work, "rev-parse", "refs/tags/v1.14.0"), harness.shasByTag.get("v1.14.0"));
   });
 }
+
+test("a fresh publication must match the workflow commit even if the local and remote tags agree", (t) => {
+  const harness = releaseAuthorizationHarness(t, {
+    publishedReleases: defaultPublishedReleases(),
+    authorizedTags: ["v1.14.0"]
+  });
+  const head = gitRun(harness.work, "rev-parse", "HEAD");
+  assert.notEqual(head, harness.shasByTag.get("v1.15.0"));
+
+  const result = harness.run("1.15.0", head);
+
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(result.stderr, /does not match the publishing workflow commit/);
+  assert.doesNotMatch(fs.readFileSync(harness.events, "utf8"), /gh pr |gh workflow run/);
+  assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
+});
+
+test("a fresh publication can authorize the workflow commit", (t) => {
+  const harness = releaseAuthorizationHarness(t, {
+    publishedReleases: defaultPublishedReleases(),
+    authorizedTags: ["v1.14.0"]
+  });
+  const head = gitRun(harness.work, "rev-parse", "HEAD");
+  // An annotated and a lightweight tag can identify the same commit.
+  gitRun(harness.work, "-c", "user.name=seed", "-c", "user.email=seed@example.com",
+    "tag", "-fa", "v1.15.0", "-m", "release", head);
+  gitRun(harness.remotePath, "tag", "-f", "v1.15.0", head);
+
+  const result = harness.run("1.15.0", head);
+
+  assert.equal(result.status, 0, result.stderr);
+  const facts = gitRun(harness.work, "show", "origin/release-authorization/v1.15.0:docs/operations-facts.json");
+  assert.deepEqual(JSON.parse(facts).publishedRelease, { tag: "v1.15.0", commit: head });
+});
 
 test("the tag inventory preserves local tags even with automatic pruning configured", (t) => {
   const harness = releaseAuthorizationHarness(t, {

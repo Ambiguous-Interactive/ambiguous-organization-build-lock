@@ -40,7 +40,17 @@ Authorization still requires a protected merge.
 - An old checkout retained the previous tag after remote deletion.
   Requiring both exact remote refs stops a review from using a stale
   baseline. Disable pruning to preserve local tags.
-- All 57 focused and 131 related tests passed. A local rehearsal against
+- A review reproduced an authorization for the wrong commit on both
+  entry points. Moving the proposed tag on the remote replaced the
+  checkout's evidence. A new publication must match the workflow commit.
+  A retry can run on a later commit. Compare any cached candidate with
+  the refreshed tag. The major alias can still advance. A retry alone
+  cannot prove the first publication if the tag moved before checkout.
+- All 57 original focused and 131 related tests passed before this
+  review. The added regression checks cover both tag moves, a wrong
+  publishing commit, an annotated tag and later retries with a new
+  tag and a moving alias.
+- A local rehearsal against
   a bare copy of this repository used a synthetic release. It changed
   only the policy and facts, preserved Darwin approval and passed all 14
   documentation checks. In a full checkout the tests reject the original

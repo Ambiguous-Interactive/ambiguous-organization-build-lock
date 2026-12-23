@@ -155,6 +155,12 @@ recorded_tag="$(jq -ser '
   echo "::error::Expected a stable release tag in ${facts_path}." >&2
   exit 1
 }
+# The release tag can be new to this checkout. If present, keep its
+# commit for comparison. The major alias can move during publication.
+checkout_sha="$(git tag --list --format='%(objectname)' "v${RELEASE_VERSION}")"
+if [[ -n "${checkout_sha}" ]]; then
+  checkout_sha="$(git rev-parse --verify "${checkout_sha}^{commit}")"
+fi
 if ! git fetch --no-prune --force origin "refs/tags/v${RELEASE_VERSION}:refs/tags/v${RELEASE_VERSION}" \
   "refs/tags/${recorded_tag}:refs/tags/${recorded_tag}" 'refs/tags/v*:refs/tags/v*' >/dev/null 2>&1; then
   echo "::error::Could not verify the published and recorded release tags on origin. Authorization is unconfirmed." >&2
@@ -166,6 +172,15 @@ release_sha="$(git rev-parse --verify "refs/tags/v${RELEASE_VERSION}^{commit}" 2
 }
 if [[ ! "${release_sha}" =~ ^[a-f0-9]{40}$ ]]; then
   echo "::error::Release commit is not a full SHA: ${release_sha}" >&2
+  exit 1
+fi
+if [[ -n "${checkout_sha}" && "${checkout_sha}" != "${release_sha}" ]]; then
+  echo "::error::The release tag v${RELEASE_VERSION} changed commits after checkout. Authorization is unconfirmed." >&2
+  exit 1
+fi
+# A retry can run on a later commit. Only the publishing run supplies this SHA.
+if [[ -n "${PUBLISHED_RELEASE_SHA:-}" && "${PUBLISHED_RELEASE_SHA}" != "${release_sha}" ]]; then
+  echo "::error::The release tag v${RELEASE_VERSION} does not match the publishing workflow commit." >&2
   exit 1
 fi
 
