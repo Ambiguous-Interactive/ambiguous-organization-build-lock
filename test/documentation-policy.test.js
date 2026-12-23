@@ -65,6 +65,10 @@ test("reaper delivery SLO facts and guidance stay synchronized", () => {
   assert.match(operations, /no automatic concurrency\s+cancellation/);
   assert.match(operations, /cannot replace or cancel running or\s+pending recovery/);
   assert.match(readme, /requests reaping every five minutes/i);
+  for (const guidance of [operations, readme]) {
+    assert.match(guidance, /build-lock-runner-blocked/);
+    assert.match(guidance, /central reaper/);
+  }
   assert.doesNotMatch(readme, /reaper(?: workflow)? runs every 5 minutes/i);
 });
 

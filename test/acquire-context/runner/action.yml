@@ -1,0 +1,15 @@
+name: Check embedded Node action
+description: Confirm the check ID and save synthetic post state.
+inputs:
+  expected:
+    description: The check ID from the calling job.
+    required: true
+outputs:
+  acquired:
+    description: Synthetic acquisition result.
+  wait:
+    description: Synthetic zero duration.
+runs:
+  using: node24
+  main: main.js
+  post: post.js

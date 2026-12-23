@@ -88,6 +88,9 @@ func AnalyzePolicy(snapshot Snapshot, policy Policy) ([]Finding, error) {
 		}
 	}
 	sort.Strings(workflowPaths)
+	if err := a.loadActionManifests(); err != nil {
+		return nil, err
+	}
 
 	for _, workflowPath := range workflowPaths {
 		workflow, err := a.node(workflowPath)
@@ -270,6 +273,10 @@ func (a *analyzer) jobLicensed(workflowPath, jobName string) (bool, error) {
 			return false, err
 		}
 		a.validateActionOwnership(uses, workflowPath, jobName)
+		if internalAcquireReference(uses) {
+			licensed = true
+			continue
+		}
 		if acquire, ref := acquireReference(uses); acquire {
 			a.validateAcquireRef(ref, workflowPath, jobName)
 			licensed = true
@@ -704,7 +711,7 @@ func (a *analyzer) licensedEntry(step *yaml.Node, job *yaml.Node) (bool, string,
 	if err != nil {
 		return false, "", err
 	}
-	if acquire, _ := acquireReference(uses); acquire {
+	if acquire, _ := acquireReference(uses); acquire || internalAcquireReference(uses) {
 		return true, "", nil
 	}
 	if !strings.HasPrefix(uses, "./") {
@@ -911,6 +918,10 @@ func (a *analyzer) actionLicensed(actionPath string) (bool, error) {
 			return false, err
 		}
 		a.validateActionOwnership(uses, manifestPath, "")
+		if internalAcquireReference(uses) {
+			licensed = true
+			continue
+		}
 		if acquire, ref := acquireReference(uses); acquire {
 			a.validateAcquireRef(ref, manifestPath, "")
 			licensed = true
@@ -956,6 +967,78 @@ func (a *analyzer) actionManifest(actionPath string) (string, error) {
 	return path.Join(clean, "action.yaml"), nil
 }
 
+// A checkout may select another revision or a different directory.
+// Check every manifest in this snapshot, even when no job calls it.
+func (a *analyzer) loadActionManifests() error {
+	var manifests []string
+	for file := range a.snapshot.Files {
+		switch strings.ToLower(path.Base(file)) {
+		case "action.yml", "action.yaml":
+			manifests = append(manifests, file)
+		}
+	}
+	sort.Strings(manifests)
+	for _, file := range manifests {
+		if _, err := a.node(file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func internalAcquireReference(uses string) bool {
+	target := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(uses), "\\", "/"))
+	local := strings.HasPrefix(target, "./") || strings.HasPrefix(target, "$/")
+	if !local {
+		const repo = "ambiguous-interactive/ambiguous-organization-build-lock/"
+		if !strings.HasPrefix(target, repo) {
+			return false
+		}
+		target, _, _ = strings.Cut(strings.TrimPrefix(target, repo), "@")
+	}
+	target = "/" + strings.TrimPrefix(path.Clean(target), "/")
+	for _, name := range []string{"acquire-build-lock", "acquire-build-lock-with-cleanup"} {
+		runner := "/.github/actions/" + name + "/runner"
+		if target == runner || (local && strings.HasSuffix(target, runner)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Fold only action keywords. Job IDs, inputs, environment names and
+// script text retain their spelling. validateNode rejects duplicate keys.
+func (a *analyzer) checkAcquireSources(root *yaml.Node, file string) {
+	field := func(node *yaml.Node, key string) *yaml.Node {
+		if node == nil || node.Kind != yaml.MappingNode {
+			return nil
+		}
+		var value *yaml.Node
+		for i := 0; i < len(node.Content); i += 2 {
+			if strings.EqualFold(node.Content[i].Value, key) {
+				node.Content[i].Value = key
+				value = node.Content[i+1]
+			}
+		}
+		return value
+	}
+	checkSteps := func(container *yaml.Node, job string) {
+		for _, step := range sequenceValues(field(container, "steps")) {
+			if internalAcquireReference(scalarValue(field(step, "uses"))) {
+				a.add("internal-acquire-reference", file, job)
+			}
+		}
+	}
+	if jobs := field(root, "jobs"); jobs != nil && jobs.Kind == yaml.MappingNode {
+		for i := 0; i < len(jobs.Content); i += 2 {
+			checkSteps(jobs.Content[i+1], jobs.Content[i].Value)
+		}
+	}
+	runs := field(root, "runs")
+	field(runs, "using")
+	checkSteps(runs, "")
+}
+
 func (a *analyzer) node(file string) (*yaml.Node, error) {
 	if node, ok := a.nodes[file]; ok {
 		return node, nil
@@ -980,6 +1063,7 @@ func (a *analyzer) node(file string) (*yaml.Node, error) {
 		return nil, fmt.Errorf("parse trailing content in %s: %w", file, err)
 	}
 	root := document.Content[0]
+	a.checkAcquireSources(root, file)
 	if err := validateNode(root, file); err != nil {
 		return nil, err
 	}

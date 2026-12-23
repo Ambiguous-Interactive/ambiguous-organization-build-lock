@@ -569,7 +569,7 @@ full reviewed build-lock commit and choose one platform. The native job
 requires that exact commit. A hosted preflight checks runner access before
 the native job enters the queue. The lock runtime admits the two native
 jobs and the release-only hosted fallback for this protected workflow.
-The scheduled reaper reads evidence for central holders with its own
+The central reaper reads evidence for central holders with its own
 repository token and uses the reader App for consumer holders.
 
 The macOS canary verifies the signed Unity 6000.5.2f1 Hub executable at the
@@ -767,8 +767,8 @@ up. The acquire action publishes each phase separately, so the distinction does
 not need log reading.
 
 - `runner-wait-ms` is the time the job waited for a GitHub runner before the
-  action could start. It is empty when the wait cannot be proven. An empty value
-  means unproven, not zero.
+  action could start. It stays empty if acquire cannot verify the check
+  run or the job timeline. An empty value means unproven, not zero.
 - `wait-ms` is the time the action itself spent.
 - `queue-position` is the FIFO position where the caller waited, and 0 when no
   holder or reservation ever withheld it.
@@ -788,18 +788,29 @@ After any cancellation:
 
 ## Monitoring and drift
 
-The scheduled reaper confirms terminal workflow runs and applies schema-5
+The central reaper confirms terminal workflow runs and applies schema-5
 recovery semantics. When a run is unavailable, it retains the affected
 holder before lease expiry. Earlier checkpoints remain in effect.
 The requested five-minute cron is not a guaranteed delivery cadence. GitHub
 schedule delivery is best effort; the current observed delivery can be tens of
 minutes late.
 
+An updated acquire action can request an earlier scan. It first saves or
+observes its own queue entry. If a holder occupies that same physical
+runner, acquire can send one `build-lock-runner-blocked` repository dispatch.
+It skips the request without an unexpired cached writer token. It never
+refreshes that token for a scan. The request has no client payload.
+It consumes at most three seconds of the current poll and respects the
+acquire deadline. An unconfirmed request generates a warning. A successful
+request confirms receipt only. Watch the central workflow and lock state.
+The job keeps polling either way. Never clear a holder from the dispatch
+alone or use the request as proof of scheduled delivery.
+
 The independent `Reaper delivery audit` workflow requests checks at minutes
 7, 17, 27, 37, 47, and 57. It queries scheduled reaper run history rather than
 depending on the reaper itself having run. It opens, updates, reopens, or closes
 one marker-identified incident issue. It also re-runs after each completed
-scheduled or manual reaper run. Only a fresh scheduled delivery can close a
+scheduled, requested or manual reaper run. Only a fresh scheduled delivery can close a
 stale alert; a manual dispatch or rerun can reap stale state, but cannot prove
 scheduled delivery recovered. The issue contains run IDs, timestamps,
 reason codes, and commit SHAs only. It synchronizes an alert when:
@@ -858,7 +869,7 @@ the first canonical state read and must still match on every CAS retry; a
 changed or absent incident fails closed.
 
 The audit covers the global account incident only. A runner quarantine is
-reclaimed by the same physical runner or auto-recovered by the scheduled reaper
+reclaimed by the same physical runner or auto-recovered by the central reaper
 once the owning run is proven terminal, so alerting on one would add noise
 rather than remove manual work.
 
@@ -900,7 +911,10 @@ minutes, provision an independent least-privilege trigger that can dispatch
 only the existing reaper workflow; it must not receive writer or Unity
 credentials and cannot bypass exact reservation/incident proof.
 
-`Reap stale build locks` owns scheduled and manual `reap` operations.
+`Reap stale build locks` owns scheduled, requested and manual `reap`
+operations. A request must run on protected `main`. Requests share a
+separate concurrency group. One pending request may replace another.
+No request can displace a pending scheduled or manual scan.
 Proof-bearing `recover` / `recover-incident` operations run only through the
 separate `Recover build lock` workflow, which has no automatic concurrency
 cancellation. The scheduled/manual reaper has a stable group with cancellation
@@ -926,13 +940,30 @@ If a queue lookup times out, the reaper saves the completed entries it
 already proved in the FIFO prefix. It then fails the scan. An invalid run
 status stops queue processing before the reaper writes that prefix.
 
-Job-level proof is the numeric Actions job ID recorded by acquire after finding
-exactly one active job on the declared runner. Never substitute a timestamp
-window or a similarly named matrix leg. If `jobId` is absent (including state
-written by an older client), malformed, missing from the exact run attempt, or
-bound to another runner, retain the holder or queue entry while the workflow
-run is active. Run-level terminal status and lease-governed unavailable-run
-handling remain valid fallback evidence.
+Acquire can record a numeric Actions job ID only for the sole unfinished
+job on the declared runner. Its status must be `in_progress`. Its check URL
+must match the repository and the current `job.check_run_id`. The
+public actions pass that context to their Node.js steps at the same
+revision. Use the public actions on GitHub.com with a runner that
+supports [`$/` references](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax#runsstepsuses).
+Do not pass a check ID. With a missing or malformed check ID,
+acquire skips the jobs request and its retries. It cannot record a job
+ID or reuse a bound holder or same-attempt queue entry. The reaper can
+still check an ID already in state.
+
+If a lookup fails during an account block, use the incident ID in the
+outputs. Unverified entries remain in state. On opt-in acquisition,
+the action saves the expected holder before it writes an admission or
+adds a missing job ID. Each cleanup read checks the schema, admission time,
+run, attempt, job and runner where recorded. A queued caller cannot remove
+a holder. During an incident a caller can retract its own new admission
+before activation. It cannot retract an older holder.
+
+Never substitute a timestamp window or a similarly named matrix leg.
+Retain the holder or queue entry while the workflow runs if `jobId` is
+absent, malformed, missing from that attempt or bound to another runner.
+Older clients can omit `jobId`. Run-level terminal status and lease-governed
+unavailable-run handling remain valid fallback evidence.
 
 Monitor and alert on:
 

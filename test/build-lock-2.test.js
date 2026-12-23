@@ -25,6 +25,7 @@ const {
   reapDeadlineBudgets,
   resolveCurrentJob,
   resolveReleaseReport,
+  runCancellationCleanup,
   selectEligibleQueueEntries,
   testAppPrivateKey,
   emptyState,
@@ -1816,6 +1817,7 @@ test("post cleanup reports cleanup after an accepted write returns retryable fai
       GITHUB_RUN_ATTEMPT: "1",
       GITHUB_WORKFLOW: "Perf",
       GITHUB_JOB: "perf-benchmarks",
+      STATE_build_lock_holder: JSON.stringify({ schemaVersion: 2, acquiredAt: state.holder.acquiredAt, jobId: "", fresh: true }),
       STATE_build_lock_cleanup: "enabled"
     },
     async () => {
@@ -2263,7 +2265,7 @@ test("exact holder-job lookup retains holders and queue entries with invalid pro
     {
       name: "a list cannot prove a job ID",
       job: { id: [31], runner_name: "runner-a", status: "completed" },
-      warning: /found 0 jobs/
+      warning: /inconsistent workflow job list/
     },
     { name: "missing status", job: { id: 31, runner_name: "runner-a" }, warning: /missing status/ },
     {
@@ -2307,6 +2309,7 @@ test("exact holder-job lookup retains holders and queue entries with invalid pro
 // FIFO. The runner wait is the exact job's own Actions timeline, so it is measured
 // from the job record the caller lookup already reads. An unprovable wait stays
 // empty; it is never reported as zero.
+const checkRunBase = "https://api.github.com/repos/owner/repo/check-runs/";
 const currentJobTimingCases = [
   {
     name: "measures the wait between job creation and job start",
@@ -2408,12 +2411,12 @@ for (const timingCase of currentJobTimingCases) {
         total_count: 3,
         jobs: [
           { id: 40, runner_name: "runner-a", status: "completed" },
-          timingCase.job,
+          { ...timingCase.job, check_run_url: checkRunBase + "1234" },
           { id: 42, runner_name: "runner-b", status: "in_progress" }
         ]
       });
     }, async () => {
-      const resolved = await resolveCurrentJob(identity, "github-token");
+      const resolved = await resolveCurrentJob(identity, "github-token", { checkRunId: "1234" });
       assert.equal(resolved.jobId, "41");
       assert.equal(resolved.runnerWaitMs, timingCase.runnerWaitMs);
     });
@@ -2424,8 +2427,11 @@ for (const timingCase of currentJobTimingCases) {
 test("current job lookup cannot record an array as a job ID", async () => {
   const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
   await withMockedFetch(async () => jsonResponse(200, {
-    total_count: 1, jobs: [{ id: [51], runner_name: "runner-a", status: "in_progress" }]
-  }), async () => assert.equal((await resolveCurrentJob(identity, "github-token")).jobId, ""));
+    total_count: 1, jobs: [{ id: [51], runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" }]
+  }), async (logs) => {
+    assert.equal((await resolveCurrentJob(identity, "github-token", { checkRunId: "1234" })).jobId, "");
+    assert.match(logs.join("\n"), /inconsistent workflow job list/);
+  });
 });
 
 test("current job lookup records no job and no runner wait without a unique active job", async () => {
@@ -2440,13 +2446,13 @@ test("current job lookup records no job and no runner wait without a unique acti
     await withMockedFetch(async () => jsonResponse(200, {
       total_count: 2,
       jobs: [
-        { id: 51, runner_name: "runner-a", status: "in_progress" },
-        { id, runner_name: "runner-a", status: "in_progress" }
+        { id: 51, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" },
+        { id, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1235" }
       ]
     }), async (logs) => {
-      const resolved = await resolveCurrentJob(identity, "github-token");
+      const resolved = await resolveCurrentJob(identity, "github-token", { checkRunId: "1234" });
       assert.deepEqual(resolved, { jobId: "", runnerWaitMs: "" });
-      assert.match(logs.join("\n"), /found 2 active jobs/);
+      assert.match(logs.join("\n"), id === 52 ? /found 2 unfinished jobs/ : /inconsistent workflow job list/);
     });
   }
 });
@@ -2469,6 +2475,290 @@ test("exact job completion requires distinct, valid same-runner job IDs", async 
   }
 });
 
+
+test("a caller must be the only unfinished job on the runner and already in progress", async () => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  const current = { id: 41, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" };
+  for (const status of ["queued", "waiting", "requested", "pending", "unknown", ["in_progress"], null]) {
+    const other = { id: 42, runner_name: "runner-a", status, check_run_url: checkRunBase + "1235" };
+    for (const jobs of [[other], [other, current]]) {
+      await withMockedFetch(async () => jsonResponse(200, { total_count: jobs.length, jobs }), async (logs) => {
+        const checkRunId = jobs.length === 1 ? "1235" : "1234";
+        assert.deepEqual(await resolveCurrentJob(identity, "consumer", { checkRunId }),
+          { jobId: "", runnerWaitMs: "" }, JSON.stringify(jobs));
+        assert.match(logs.join("\n"), /Cannot identify one job in progress/);
+      });
+    }
+  }
+});
+
+test("ambiguous runner assignments cannot retire a live holder or waiter through a completed sibling", async (t) => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  const candidate = {
+    id: 41, runner_name: "runner-a", status: "in_progress",
+    check_run_url: checkRunBase + "1234",
+    created_at: "2026-06-05T23:59:30Z", started_at: "2026-06-05T23:59:31Z"
+  };
+  const unresolved = { jobId: "", runnerWaitMs: "" };
+  for (const [name, fields] of [
+    ["padded name", { runner_name: " runner-a " }],
+    ["case alias", { runner_name: "RUNNER-A" }],
+    ["padded queued alias", { runner_name: "\tRunner-A ", status: "queued" }],
+    ["null name", { runner_name: null }],
+    ["missing name", {}],
+    ["empty name", { runner_name: "" }],
+    ["blank name", { runner_name: " \t" }],
+    ["unknown status without a name", { runner_name: null, status: "unknown" }],
+    ["missing status without a name", { status: undefined }],
+    ["invalid status without a name", { status: ["queued"] }]
+  ]) {
+    await t.test(name, async () => {
+      const sibling = { id: 42, status: "in_progress", check_run_url: checkRunBase + "1235", ...fields };
+      let jobs = [sibling];
+      await withMockedFetch(async (url) => jsonResponse(200, new URL(url).pathname.endsWith("/jobs")
+        ? { total_count: jobs.length, jobs } : { id: 123, status: "in_progress", run_attempt: 1 }), async (logs) => {
+        assert.deepEqual(await resolveCurrentJob(identity, "consumer", { checkRunId: "1235" }), unresolved);
+        jobs = [candidate, sibling];
+        const resolved = await resolveCurrentJob(identity, "consumer", { checkRunId: "1234" });
+        assert.equal(logs.filter((line) => line.includes("Cannot identify one job in progress")).length, 2);
+        const holder = { ...identity };
+        if (resolved.jobId) holder.jobId = resolved.jobId;
+        const { acquiredAt: _acquiredAt, expiresAt: _expiresAt, ...entry } = holder;
+
+        // Only the next snapshot reveals that job 42 is running on this runner.
+        jobs = [{ ...candidate, status: "completed" }, { id: 42, runner_name: "runner-a", status: "in_progress" }];
+        const stale = await evaluateStale(holder, "reader");
+        const finished = await queueEntryIsFinished(entry, "reader");
+        assert.deepEqual([resolved, stale.stale, finished], [unresolved, false, false]);
+      });
+    });
+  }
+});
+
+test("unassigned waiting jobs, skipped jobs and other named runners allow an exact binding", async () => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  const jobs = [
+    { id: 41, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" },
+    { id: 42, runner_name: null, status: "queued" },
+    { id: 43, status: "waiting" },
+    { id: 44, runner_name: "", status: "pending" },
+    { id: 45, runner_name: null, status: "requested" },
+    { id: 46, runner_name: null, status: "completed", conclusion: "skipped" },
+    { id: 47, runner_name: "runner-b", status: "in_progress" },
+    { id: 48, runner_name: "GitHub Actions 3", status: "in_progress" }
+  ];
+  await withMockedFetch(async (url) => jsonResponse(200, new URL(url).pathname.endsWith("/jobs")
+    ? { total_count: jobs.length, jobs } : { id: 123, status: "in_progress", run_attempt: 1 }), async () => {
+    const { jobId } = await resolveCurrentJob(identity, "consumer", { checkRunId: "1234" });
+    assert.equal(jobId, "41");
+    jobs[0].status = "completed";
+    jobs[1].status = "in_progress";
+    // A later uncertain assignment does not invalidate an already proven exact ID.
+    const holder = { ...identity, jobId };
+    const { acquiredAt: _acquiredAt, expiresAt: _expiresAt, ...entry } = holder;
+    assert.equal((await evaluateStale(holder, "reader")).stale, true);
+    assert.equal(await queueEntryIsFinished(entry, "reader"), true);
+  });
+});
+
+async function verifyStaleRunnerAssignment(checkRunId) {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  const base = "https://api.github.com/repos/owner/repo/check-runs/";
+  const jobs = [
+    { id: 41, runner_name: "runner-a", status: "in_progress", check_run_url: base + "1234" },
+    { id: 42, runner_name: null, status: "queued", check_run_url: base + "1235" }
+  ];
+  const run = "/repos/owner/repo/actions/runs/123";
+  const requests = [];
+  await withMockedFetch(async (url, request) => {
+    const { pathname } = new URL(url);
+    requests.push(request.method + " " + pathname);
+    return jsonResponse(200, pathname === run
+      ? { id: 123, status: "in_progress", run_attempt: 1 } : { total_count: jobs.length, jobs });
+  }, async (logs) => {
+    const resolved = await resolveCurrentJob(identity, "consumer", { checkRunId });
+    assert.deepEqual(logs, [
+      "::warning::Cannot verify the selected Actions job against the current check run. " +
+        "Skipping the job ID and runner wait for this lookup."
+    ]);
+    jobs[0].status = "completed";
+    Object.assign(jobs[1], { status: "in_progress", runner_name: "runner-a" });
+    const holder = { ...identity, jobId: resolved.jobId };
+    const { acquiredAt: _acquiredAt, expiresAt: _expiresAt, ...entry } = holder;
+    const stale = await evaluateStale(holder, "reader");
+    const finished = await queueEntryIsFinished(entry, "reader");
+    assert.deepEqual([resolved.jobId, stale.stale, finished], ["", false, false]);
+    const lookup = checkRunId ? ["GET " + run + "/attempts/1/jobs"] : [];
+    assert.deepEqual(requests, [...lookup, "GET " + run, "GET " + run]);
+  });
+}
+
+test("a stale runner assignment cannot bind a caller without a matching check run", async (t) => {
+  await t.test("different check run", () => verifyStaleRunnerAssignment("1235"));
+  await t.test("empty check context", () => verifyStaleRunnerAssignment(""));
+  await t.test("missing check context", () => verifyStaleRunnerAssignment(undefined));
+});
+
+test("fresh admission without a check run stores no job ID or runner wait", async () => {
+  const store = accountHealthFetchStore(accountHealthState());
+  let jobRequests = 0;
+  const config = semaphoreConfig({ githubToken: "consumer", runnerId: "runner-a", checkRunId: "" });
+  await withTempFile(async (outputFile) => {
+    await withActionEnv({ ...semaphoreActionEnv, GITHUB_OUTPUT: outputFile }, async () => {
+      await withMockedFetch(async (url, request) => {
+        if (new URL(url).pathname.endsWith("/jobs")) jobRequests++;
+        return store.fetch(url, request);
+      }, () => acquire(config));
+    });
+    const outputs = readEnvironmentFile(outputFile);
+    assert.equal(outputs.acquired, "true");
+    assert.equal(outputs["runner-wait-ms"], "");
+  });
+  assert.equal(jobRequests, 0);
+  assert.equal(Object.hasOwn(store.state().holder, "jobId"), false);
+  assert.equal(Object.hasOwn(store.state().holders[0], "jobId"), false);
+});
+
+test("incomplete caller evidence skips the jobs request and its rate limit waits", async (t) => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  for (const [name, checkRunId, token = "consumer", overrides = {}] of [
+    ["missing token", "1234", ""],
+    ["missing repository", "1234", "consumer", { repository: undefined }],
+    ["missing run", "1234", "consumer", { runId: undefined }],
+    ["missing attempt", "1234", "consumer", { runAttempt: undefined }],
+    ["missing runner", "1234", "consumer", { runnerId: undefined }],
+    ["missing check context", undefined],
+    ["empty check context", ""],
+    ...[null, 1234, ["1234"], "0", "01234", " 1234", "1234\n", "1e3", "1234?value"].map((id) =>
+      ["invalid check ID " + JSON.stringify(id), id])
+  ]) {
+    await t.test(name, async () => {
+      const requests = [];
+      const waits = [];
+      await withMockedFetch(async (url, request) => {
+        requests.push(request.method + " " + new URL(url).pathname);
+        return jsonResponse(429, { message: "rate limited" }, { "retry-after": "60" });
+      }, async (logs) => {
+        const result = await resolveCurrentJob({ ...identity, ...overrides }, token, {
+          checkRunId, apiOptions: { sleep: async (ms) => waits.push(ms) }
+        });
+        assert.deepEqual(result, { jobId: "", runnerWaitMs: "" });
+        assert.deepEqual({ requests, waits }, { requests: [], waits: [] });
+        assert.equal(logs.length, 1);
+        assert.match(logs[0], /^::warning::Cannot/);
+        assert.doesNotMatch(logs[0], /1234|consumer|check-runs\//);
+      });
+    });
+  }
+});
+
+test("a job selected by runner requires a matching check run", async (t) => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  const base = "https://api.github.com/repos/owner/repo/check-runs/";
+  const link = base + "1234";
+  const target = {
+    id: 41, runner_name: "runner-a", status: "in_progress",
+    created_at: "2026-06-05T23:59:30Z", started_at: "2026-06-05T23:59:31Z"
+  };
+  const sibling = { id: 42, runner_name: null, status: "queued" };
+  const other = { ...sibling, check_run_url: base + "1235" };
+  for (const [name, checkRunId, url, second, trusted = false] of [
+    ["distinct job and check IDs", "1234", link, other, true],
+    ["absent sibling link", "1234", link, sibling, true],
+    ["job ID is not a check ID", "41", link, other],
+    ["missing check URL", "1234", undefined, other],
+    ["null check URL", "1234", null, other],
+    ["array check URL", "1234", [link], other],
+    ["other host", "1234", link.replace("github.com", "github.com.invalid"), other],
+    ["other repository", "1234", link.replace("owner/repo", "owner/other"), other],
+    ["query", "1234", link + "?value", other],
+    ["path traversal", "1234", base + "../check-runs/1234", other],
+    ["duplicate URL", "1234", link, { ...sibling, check_run_url: link }],
+    ["malformed sibling URL", "1234", link, { ...sibling, check_run_url: base + "01234" }],
+    ["null sibling URL", "1234", link, { ...sibling, check_run_url: null }],
+    ["second runner match", "1234", link, { ...other, runner_name: "runner-a" }],
+    ["unknown active runner", "1234", link, { ...other, status: "in_progress" }]
+  ]) {
+    await t.test(name, async () => {
+      const jobs = [{ ...target, check_run_url: url }, second];
+      const requests = [];
+      await withMockedFetch(async (url, request) => {
+        requests.push(request.method + " " + new URL(url).pathname);
+        return jsonResponse(200, { total_count: jobs.length, jobs });
+      }, async (logs) => {
+        const result = await resolveCurrentJob(identity, "consumer", { checkRunId });
+        assert.deepEqual([result.jobId, result.runnerWaitMs], trusted ? ["41", "1000"] : ["", ""]);
+        assert.deepEqual(requests, ["GET /repos/owner/repo/actions/runs/123/attempts/1/jobs"]);
+        assert.equal(logs.some((line) => line.includes("::warning::")), !trusted);
+        const verified = "Verified the Actions job against the current check run.";
+        assert.deepEqual(logs.filter((line) => line.includes("Verified the Actions job")),
+          trusted ? [verified] : []);
+        assert.doesNotMatch(logs.join("\n"), /1234|check-runs\//);
+      });
+    });
+  }
+});
+
+test("only a complete attempt job list can bind or retire an exact job", async (t) => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  const holder = { ...identity, jobId: "41" };
+  const { acquiredAt: _acquiredAt, expiresAt: _expiresAt, ...entry } = holder;
+  const sibling = (id) => ({ id, status: "queued", runner_name: null });
+  const target = {
+    id: 41, runner_name: "runner-a", run_id: 123, run_attempt: 1,
+    check_run_url: checkRunBase + "1234",
+    created_at: "2026-06-05T23:59:30Z", started_at: "2026-06-05T23:59:31Z"
+  };
+  const first = [target, ...Array.from({ length: 99 }, (_, i) => sibling(i + 42))];
+  const last = sibling(141);
+  const run = "/repos/owner/repo/actions/runs/123";
+  const page = (n) => run + "/attempts/1/jobs?filter=all&per_page=100&page=" + n;
+  for (const [name, pages, trusted = false] of [
+    ["one job", [[1, [target]]], true],
+    ["one full page", [[100, first]], true],
+    ["two complete pages", [[101, first], [101, [last]]], true],
+    ["target on second page", [[101, [last, ...first.slice(1)]], [101, [target]]], true],
+    ["negative count", [[-1, [target]]]],
+    ["count below page size", [[0, [target]]]],
+    ["unsafe count", [[Number.MAX_SAFE_INTEGER + 1, [target]]]],
+    ["beyond page budget", [[100001, first]]],
+    ["short first page", [[101, [target]]]],
+    ["oversized page", [[101, [...first, last]]]],
+    ["empty next page", [[101, first], [101, []]]],
+    ["shrinking count", [[102, first], [101, [last]]]],
+    ["growing count", [[101, first], [102, [last, sibling(142)]]]],
+    ["repeated sibling on next page", [[101, first], [101, [sibling("42")]]]],
+    ["same ID on another runner", [[2, [target, { ...sibling("41"), runner_name: "runner-b" }]]]],
+    ["invalid sibling ID", [[2, [target, sibling([41])]]]],
+    ["invalid runner field", [[2, [target, { ...last, runner_name: ["runner-a"] }]]]],
+    ["wrong sibling attempt", [[2, [target, { ...last, run_attempt: 2 }]]]]
+  ]) {
+    await t.test(name, async () => {
+      const requests = [];
+      let current = true;
+      await withMockedFetch(async (url, request) => {
+        const { pathname, search, searchParams } = new URL(url);
+        requests.push(request.method + " " + pathname + search);
+        if (pathname === run) return jsonResponse(200, { id: 123, status: "in_progress", run_attempt: 1 });
+        const data = pages[Number(searchParams.get("page")) - 1];
+        if (!data) return jsonResponse(422, { message: "unexpected page" });
+        const jobs = data[1].map((job) => job === target
+          ? { ...job, status: current ? "in_progress" : "completed" } : job);
+        return jsonResponse(200, { total_count: data[0], jobs });
+      }, async (logs) => {
+        const resolved = await resolveCurrentJob(identity, "consumer", { checkRunId: "1234" });
+        current = false;
+        const stale = await evaluateStale(holder, "reader");
+        const finished = await queueEntryIsFinished(entry, "reader");
+        const paths = pages.map((_, i) => page(i + 1));
+        assert.deepEqual(requests, [...paths, run, ...paths, run, ...paths].map((path) => "GET " + path));
+        assert.deepEqual([resolved.jobId, resolved.runnerWaitMs, stale.stale, finished],
+          trusted ? ["41", "1000", true, true] : ["", "", false, false]);
+        if (!trusted) assert.match(logs.join("\n"), /inconsistent workflow job list/);
+      });
+    });
+  }
+});
 
 test("exact holder-job lookup rejects missing Actions read permission", async () => {
   const holder = {
@@ -2867,11 +3157,12 @@ test("acquire fails closed when the initial lock config read hits an auth outage
 
 
 test("dedupeQueueEntries preserves FIFO order in linear queue cleanup", () => {
-  const first = { holderId: "first" };
+  const first = { holderId: "first", runAttempt: "1" };
   const second = { holderId: "second" };
-  const duplicate = { holderId: "first", runAttempt: "2" };
+  const duplicate = { ...first };
 
   assert.deepEqual(dedupeQueueEntries([{}, first, duplicate, second, { holderId: "" }]), [first, second]);
+  assert.throws(() => dedupeQueueEntries([first, { ...first, runAttempt: "2" }]), /conflicting/);
 });
 
 
@@ -2894,6 +3185,55 @@ test("normalizeState migrates legacy single-holder files and dedupes the mirror"
     mirrored.holders.map((entry) => entry.holderId),
     ["other/repo:999:perf-benchmarks:editmode", "other/repo:888:perf-benchmarks:playmode"]
   );
+});
+
+test("legacy holder copies and queue duplicates must agree on the bound job", async (t) => {
+  const holder = semaphoreHolder("owner/repo", "123", "playmode");
+  const caller = semaphoreQueueEntry("owner/repo", "123", "playmode");
+  const sibling = semaphoreQueueEntry("owner/repo", "456", "other");
+  const bound = { ...sibling, jobId: "41" };
+  const config = semaphoreConfig();
+  for (const schemaVersion of [undefined, 1, 2]) {
+    const legacy = { ...semaphoreState([holder]), schemaVersion, holder: { ...holder, jobId: "41" } };
+    const queued = { ...semaphoreState([], [caller, sibling, bound]), schemaVersion };
+    for (const [name, state, error] of [
+      ["contradictory holder", legacy, /mirror.*match the first holder/],
+      ["unrelated queued job", queued, /conflicting.*job IDs/],
+      ["unrelated newer attempt", { ...queued, queue: [caller, sibling, { ...sibling, runAttempt: "2" }] }, /conflicting/]
+    ]) {
+      await t.test(name + " with schema " + schemaVersion, async () => {
+        const store = accountHealthFetchStore(state);
+        await withMockedFetch(async (url, request) => {
+          if (new URL(url).pathname === SEMAPHORE_CONFIG_PATH) return base64Content({ maxHolders: 1 }, "cfg");
+          return store.fetch(url, request);
+        }, async () => {
+          await withActionEnv(semaphoreActionEnv, () => assert.rejects(() => acquire(config), error));
+          await withActionEnv({ ...semaphoreActionEnv, STATE_build_lock_cleanup: "enabled" },
+            () => postCleanup(config));
+        });
+        assert.equal(store.writes(), 0);
+        assert.deepEqual(store.state(), state);
+      });
+    }
+    const normalize = (state) => normalizeState(state, config.lockName);
+    for (const queue of [[bound, sibling], [bound, { ...bound, jobId: "42" }], [bound, { ...bound, runAttempt: "2" }]]) {
+      assert.throws(() => normalize({ ...queued, queue }), /conflicting.*job IDs/);
+    }
+    for (const fields of [{ runAttempt: "2" }, { repository: "other/repo" }, { runId: "789" }, { job: "another" }]) {
+      for (const queue of [[sibling, { ...sibling, ...fields }], [{ ...sibling, ...fields }, sibling]]) {
+        assert.throws(() => normalize({ ...queued, queue }), /conflicting/);
+      }
+    }
+    for (const queue of [[sibling, { ...sibling }], [bound, { ...bound, jobId: 41 }]]) {
+      assert.deepEqual(dedupeQueueEntries(normalize({ ...queued, queue }).queue), [queue[0]]);
+    }
+    const matching = { ...legacy, holders: [legacy.holder] };
+    assert.deepEqual(normalize(matching).holders, [legacy.holder]);
+    if (schemaVersion !== 2) {
+      assert.deepEqual(normalize({ ...legacy, holders: [] }).holders, [legacy.holder]);
+      assert.deepEqual(normalize({ ...legacy, holders: undefined }).holders, [legacy.holder]);
+    }
+  }
 });
 
 
@@ -2962,7 +3302,10 @@ test("idempotent acquire backfills an exact job ID into the holder and legacy mi
         if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
           return jsonResponse(200, {
             total_count: 1,
-            jobs: [{ id: 81, runner_name: "runner-a", status: "in_progress" }]
+            jobs: [{
+              id: 81, runner_name: "runner-a", status: "in_progress",
+              check_run_url: "https://api.github.com/repos/owner/repo/check-runs/1234"
+            }]
           });
         }
         if (parsed.pathname === "/repos/o/r/git/ref/heads/lock-state") {
@@ -2981,8 +3324,12 @@ test("idempotent acquire backfills an exact job ID into the holder and legacy mi
           return base64Content(state, putCalls ? "backfilled" : "state-sha");
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
-      }, async () => {
-        await acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a" }));
+      }, async (logs) => {
+        const config = semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a" });
+        await withActionEnv(semaphoreActionEnv, () => acquire({ ...config, checkRunId: "1235" }));
+        assert.equal(putCalls, 0);
+        assert.doesNotMatch(logs.join("\n"), /Recorded exact Actions job ID|1235/);
+        await acquire({ ...config, checkRunId: "1234" });
       });
     });
     assert.equal(readEnvironmentFile(outputFile).acquired, "true");
@@ -2991,8 +3338,463 @@ test("idempotent acquire backfills an exact job ID into the holder and legacy mi
   assert.equal(putCalls, 1);
   assert.equal(state.holders[0].jobId, "81");
   assert.equal(state.holder.jobId, "81");
+  assert.doesNotMatch(JSON.stringify(state), /checkRunId|check_run_url/);
 });
 
+
+test("an incident during job ID backfill blocks admission and preserves the existing holder", async () => {
+  const holder = withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-a");
+  const incident = accountIncident();
+  const store = accountHealthFetchStore(accountHealthState([holder]), {
+    afterWrite: (state) => ({ ...state, activeIncident: incident })
+  });
+  const config = semaphoreConfig({
+    githubToken: "consumer", runnerId: "runner-a", checkRunId: "1234", registerPostCleanup: true
+  });
+  await withTempFile((stateFile) => withTempFile(async (outputFile) => {
+    await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile, GITHUB_OUTPUT: outputFile }, async () => {
+      await withMockedFetch(async (url, request) => {
+        if (new URL(url).pathname.endsWith("/jobs")) {
+          const job = { id: 42, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" };
+          return jsonResponse(200, { total_count: 1, jobs: [job] });
+        }
+        return store.fetch(url, request);
+      }, () => assert.rejects(() => acquire(config), /Recover build lock/));
+    });
+    const saved = readEnvironmentFile(stateFile);
+    assert.equal(saved.build_lock_cleanup, "enabled");
+    const post = Object.fromEntries(Object.entries(saved).map(([key, value]) => ["STATE_" + key, value]));
+    await withActionEnv({ ...semaphoreActionEnv, ...post }, () => withMockedFetch(store.fetch, () => postCleanup(config)));
+    const outputs = readEnvironmentFile(outputFile);
+    assert.equal(outputs.acquired, "false");
+    assert.equal(outputs["admission-result"], "account-blocked");
+  }));
+  assert.equal(store.writes(), 1);
+  assert.deepEqual(store.state().holders, [{ ...holder, jobId: "42" }]);
+  assert.deepEqual(store.state().activeIncident, incident);
+});
+
+test("backfill arms guarded post cleanup before the write can commit", async (t) => {
+  const original = withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-a");
+  const bound = { ...original, jobId: "42" };
+  const holderProof = { schemaVersion: 5, acquiredAt: original.acquiredAt, jobId: "42", fresh: false };
+  const job = { id: 42, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" };
+  const config = semaphoreConfig({
+    githubToken: "consumer", runnerId: "runner-a", checkRunId: "1234", registerPostCleanup: true
+  });
+  for (const [name, state, cleanup = false] of [
+    ["committed before verification failed", accountHealthState([bound]), true],
+    ["original unbound holder", accountHealthState([original])],
+    ["replacement job", accountHealthState([{ ...bound, jobId: "43" }])],
+    ["replacement attempt", accountHealthState([{ ...bound, runAttempt: "2" }])],
+    ["another runner", accountHealthState([{ ...bound, runnerId: "runner-b" }])],
+    ["changed schema", lifecycleState([bound])],
+    ["incident before post cleanup", accountHealthState([bound], [], [], accountIncident())]
+  ]) {
+    await t.test(name, async () => {
+      const store = accountHealthFetchStore(accountHealthState([original]), {
+        afterWrite: (proposed, writes) => writes === 1 ? state : proposed
+      });
+      await withTempFile(async (stateFile) => {
+        let saved;
+        await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile }, () =>
+          withMockedFetch(async (url, request) => {
+            const path = new URL(url).pathname;
+            if (path.endsWith("/jobs")) {
+              return jsonResponse(200, { total_count: 1, jobs: [job] });
+            }
+            if (path === SEMAPHORE_STATE_PATH) {
+              if (request.method === "PUT") saved = readEnvironmentFile(stateFile);
+              else if (store.writes()) return jsonResponse(403, { message: "verification unavailable" });
+            }
+            return store.fetch(url, request);
+          }, () => assert.rejects(() => acquire(config), /verification unavailable/)));
+        assert.equal(store.writes(), 1);
+        assert.equal(saved.build_lock_cleanup, "enabled");
+        assert.equal(saved.build_lock_job_id, "42");
+        assert.deepEqual(JSON.parse(saved.build_lock_holder), holderProof);
+        const post = Object.fromEntries(Object.entries(saved).map(([key, value]) => ["STATE_" + key, value]));
+        await withActionEnv({ ...semaphoreActionEnv, ...post }, () => withMockedFetch(store.fetch, () => postCleanup(config)));
+      });
+      assert.equal(store.writes(), cleanup ? 2 : 1);
+      if (cleanup) {
+        assert.deepEqual(store.state().holders, []);
+        assert.equal(store.state().reservations[0].state, "quarantine");
+      } else {
+        assert.deepEqual(store.state(), state);
+      }
+    });
+  }
+  await t.test("post cleanup rechecks incidents after a write conflict", async () => {
+    const incident = accountIncident();
+    const store = accountHealthFetchStore(accountHealthState([bound]), {
+      rejectWrites: (_proposed, writes) => {
+        if (writes !== 1) return false;
+        store.state().activeIncident = incident;
+        return true;
+      }
+    });
+    await withActionEnv({
+      ...semaphoreActionEnv,
+      STATE_build_lock_cleanup: "enabled",
+      STATE_build_lock_job_id: "42",
+      STATE_build_lock_holder: JSON.stringify(holderProof)
+    }, () => withImmediateTimers(() => withMockedFetch(store.fetch, () => postCleanup(config))));
+    assert.equal(store.writes(), 1);
+    assert.deepEqual(store.state(), accountHealthState([bound], [], [], incident));
+  });
+  await t.test("a conflicting backfill still permits incident cleanup of the same job's queue entry", async () => {
+    const incident = accountIncident();
+    const queued = { ...withRunner(semaphoreQueueEntry("owner/repo", "123", "playmode"), "runner-a"), jobId: "42" };
+    const store = accountHealthFetchStore(accountHealthState([original]), {
+      rejectWrites: (_proposed, writes) => {
+        if (writes !== 1) return false;
+        Object.assign(store.state(), accountHealthState([], [queued], [], incident));
+        return true;
+      }
+    });
+    await withActionEnv(semaphoreActionEnv, () => withImmediateTimers(() =>
+      withMockedFetch(async (url, request) => {
+        if (new URL(url).pathname.endsWith("/jobs")) {
+          return jsonResponse(200, { total_count: 1, jobs: [job] });
+        }
+        return store.fetch(url, request);
+      }, () => assert.rejects(() => acquire(config), /Recover build lock/))));
+    assert.equal(store.writes(), 2);
+    assert.deepEqual(store.state().queue, []);
+    assert.deepEqual(store.state().activeIncident, incident);
+  });
+  await t.test("cancellation waits for proof that the backfill committed", async () => {
+    const store = accountHealthFetchStore(accountHealthState([bound]));
+    let reads = 0;
+    const writesAtRead = [];
+    await withMockedFetch(async (url, request) => {
+      if (new URL(url).pathname === SEMAPHORE_STATE_PATH && request.method === "GET" && ++reads === 1) {
+        return base64Content(accountHealthState([original]), "unbound");
+      }
+      if (request.method === "PUT") writesAtRead.push(reads);
+      return store.fetch(url, request);
+    }, () => runCancellationCleanup(config, bound, { signalName: "SIGTERM", holderProof }));
+    assert.equal(reads, 2);
+    assert.deepEqual(writesAtRead, [2]);
+    assert.deepEqual(store.state().holders, []);
+    assert.equal(store.state().reservations[0].state, "quarantine");
+  });
+});
+
+const verifiedAcquire = semaphoreConfig({
+  githubToken: "consumer", runnerId: "runner-a", checkRunId: "1234", registerPostCleanup: true
+});
+
+function withVerifiedAcquire(fetchState, run) {
+  return withMockedFetch(async (url, request) => {
+    if (new URL(url).pathname.endsWith("/jobs")) {
+      const job = { id: 42, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" };
+      return jsonResponse(200, { total_count: 1, jobs: [job] });
+    }
+    return fetchState(url, request);
+  }, run);
+}
+
+test("acquire refuses a different run or attempt before backfill and reuse", async (t) => {
+  for (const schemaVersion of [1, 2, 5]) {
+    for (const [name, fields, attempt = "1"] of [
+      ["newer holder", { runAttempt: "2" }],
+      ["newer bound holder", { runAttempt: "2", jobId: "42" }],
+      ["earlier holder", { runAttempt: "1" }, "2"],
+      ["missing admission time", { acquiredAt: undefined }],
+      ["another run", { runId: "999" }],
+      ["another repository", { repository: "other/repo" }],
+      ["another logical job", { job: "different" }]
+    ]) {
+      await t.test("schema " + schemaVersion + " " + name, async () => {
+        const holder = { ...semaphoreHolder("owner/repo", "123", "playmode"), runnerId: "runner-a", ...fields };
+        const state = { ...accountHealthState([holder]), schemaVersion };
+        if (schemaVersion === 1) delete state.holders;
+        const store = accountHealthFetchStore(state);
+        await withTempFile(async (stateFile) => {
+          await withActionEnv({ ...semaphoreActionEnv, GITHUB_RUN_ATTEMPT: attempt, GITHUB_STATE: stateFile }, () =>
+            withImmediateTimers(() => withVerifiedAcquire(async (url, request) => {
+              if (schemaVersion < 3 && new URL(url).pathname === SEMAPHORE_CONFIG_PATH) {
+                return base64Content({ maxHolders: 1 }, "cfg");
+              }
+              return store.fetch(url, request);
+            }, () => assert.rejects(() => acquire(verifiedAcquire),
+              /refusing stale attempt|different run identity|earlier run attempt|missing admission time/))));
+          assert.deepEqual(readEnvironmentFile(stateFile), {});
+        });
+        assert.equal(store.writes(), 0);
+        assert.deepEqual(store.state(), state);
+      });
+    }
+  }
+});
+
+test("queue refresh rejects an older caller or a different logical job on every schema", async (t) => {
+  const queued = withRunner(semaphoreQueueEntry("owner/repo", "123", "playmode"), "runner-a");
+  for (const schemaVersion of [1, 2, 3, 4, 5]) {
+    for (const [name, fields, checkRunId = "1234", attempt = "1"] of [
+      ["newer unbound entry", { runAttempt: "2" }],
+      ["newer entry without check context", { runAttempt: "2" }, ""],
+      ["same job ID in another repository", { repository: "other/repo", jobId: "42" }],
+      ["same job ID in another run", { runId: "456", jobId: "42" }],
+      ["same job ID in another logical job", { job: "other", jobId: "42" }],
+      ["earlier attempt in another run", { runId: "456", jobId: "41" }, "1234", "2"],
+      ["different unbound logical job", { job: "other" }, ""]
+    ]) {
+      await t.test("schema " + schemaVersion + " " + name, async () => {
+        const state = { ...accountHealthState([], [{ ...queued, ...fields }]), schemaVersion };
+        if (schemaVersion === 1) delete state.holders;
+        const store = accountHealthFetchStore(state);
+        const config = { ...verifiedAcquire, checkRunId };
+        const env = { ...semaphoreActionEnv, GITHUB_RUN_ATTEMPT: attempt };
+        await withTempFile(async (stateFile) => withVerifiedAcquire(async (url, request) => {
+          if (new URL(url).pathname === SEMAPHORE_CONFIG_PATH) {
+            return base64Content({ maxHolders: 1, runnerSerialization: schemaVersion >= 3 }, "cfg");
+          }
+          return store.fetch(url, request);
+        }, async () => {
+          await withActionEnv({ ...env, GITHUB_STATE: stateFile }, () =>
+            assert.rejects(() => acquire(config), /refusing stale attempt|different run identity/));
+          assert.deepEqual(readEnvironmentFile(stateFile), {});
+          await withActionEnv({
+            ...env, STATE_build_lock_cleanup: "enabled", STATE_build_lock_job_id: checkRunId ? "42" : ""
+          }, () => postCleanup(config));
+        }));
+        assert.equal(store.writes(), 0);
+        assert.deepEqual(store.state(), state);
+      });
+    }
+  }
+});
+
+test("a verified rerun can replace an earlier queued job on every schema", async (t) => {
+  const queued = { ...semaphoreQueueEntry("owner/repo", "123", "playmode"), jobId: "41", runnerId: "runner-old" };
+  for (const schemaVersion of [1, 2, 3, 4, 5]) {
+    await t.test("schema " + schemaVersion, async () => {
+      const state = { ...accountHealthState([], [queued]), schemaVersion };
+      if (schemaVersion === 1) delete state.holders;
+      const store = accountHealthFetchStore(state);
+      await withActionEnv({ ...semaphoreActionEnv, GITHUB_RUN_ATTEMPT: "2" }, () =>
+        withVerifiedAcquire(async (url, request) => {
+          if (new URL(url).pathname === SEMAPHORE_CONFIG_PATH) {
+            return base64Content({ maxHolders: 1, runnerSerialization: schemaVersion >= 3 }, "cfg");
+          }
+          return store.fetch(url, request);
+        }, () => acquire(verifiedAcquire)));
+      assert.equal(store.writes(), 1);
+      assert.deepEqual(store.state().queue, []);
+      assert.equal(store.state().holder.runAttempt, "2");
+      assert.equal(store.state().holder.jobId, "42");
+      assert.notEqual(store.state().holder.queuedAt, queued.queuedAt);
+    });
+  }
+});
+
+test("cancellation during queue backfill keeps an unbound copy and then a newer attempt", async () => {
+  const queued = semaphoreQueueEntry("owner/repo", "123", "playmode");
+  const caller = { ...queued, jobId: "42", runnerId: "runner-a" };
+  const replacement = semaphoreState([], [{ ...queued, runAttempt: "2" }]);
+  const store = accountHealthFetchStore(replacement);
+  let reads = 0;
+  await withMockedFetch(async (url, request) => {
+    if (request.method === "GET" && ++reads === 1) return base64Content(semaphoreState([], [queued]), "before");
+    return store.fetch(url, request);
+  }, () => runCancellationCleanup(verifiedAcquire, caller, { signalName: "SIGTERM" }));
+  assert.equal(reads, 2);
+  assert.equal(store.writes(), 0);
+  assert.deepEqual(store.state(), replacement);
+});
+
+test("incident retraction and post cleanup require the exact admission on each read", async (t) => {
+  const incident = accountIncident();
+  const other = withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-c");
+  for (const [name, change, conflict = false] of [
+    ["unbound replacement on another runner", () => other],
+    ["unbound replacement on the same runner", (holder) => ({ ...holder, jobId: undefined })],
+    ["same job with a different admission time", (holder) => ({ ...holder, acquiredAt: other.acquiredAt })],
+    ["replacement after a retraction conflict", () => other, true]
+  ]) {
+    await t.test(name, async () => {
+      let expected;
+      const store = accountHealthFetchStore(accountHealthState(), {
+        afterWrite: (proposed, writes) => {
+          if (writes !== 1) return proposed;
+          expected = accountHealthState([change(proposed.holder)], [], [], incident);
+          return conflict ? { ...proposed, activeIncident: incident } : expected;
+        },
+        rejectWrites: (_proposed, writes) => {
+          if (!conflict || writes !== 2) return false;
+          Object.assign(store.state(), expected);
+          return true;
+        }
+      });
+      await withTempFile(async (stateFile) => withImmediateTimers(() => withVerifiedAcquire(store.fetch, async () => {
+        await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile }, () =>
+          assert.rejects(() => acquire(verifiedAcquire), /Recover build lock/));
+        const saved = readEnvironmentFile(stateFile);
+        const post = Object.fromEntries(Object.entries(saved).map(([key, value]) => ["STATE_" + key, value]));
+        await withActionEnv({ ...semaphoreActionEnv, ...post }, () => postCleanup(verifiedAcquire));
+      })));
+      assert.equal(store.writes(), conflict ? 2 : 1);
+      assert.deepEqual(store.state(), expected);
+    });
+  }
+});
+
+test("a later backfill cannot inherit the right to retract an earlier admission", async (t) => {
+  for (const ambiguous of [false, true]) {
+    await t.test(ambiguous ? "ambiguous write" : "accepted write", async () => {
+      const holder = withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-a");
+      const incident = accountIncident();
+      const store = accountHealthFetchStore(accountHealthState(), {
+        afterWrite: (state, writes) => writes === 1 ? accountHealthState([holder]) : { ...state, activeIncident: incident }
+      });
+      let puts = 0;
+      await withTempFile(async (stateFile) => withImmediateTimers(() => withVerifiedAcquire(async (url, request) => {
+        if (request.method === "PUT" && ambiguous) {
+          puts++;
+          if (puts === 1) {
+            await store.fetch(url, request);
+            return jsonResponse(500, { message: "unknown result" });
+          }
+          if (puts === 2) return jsonResponse(409, { message: "revision changed" });
+        }
+        return store.fetch(url, request);
+      }, async () => {
+        await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile }, () =>
+          assert.rejects(() => acquire(verifiedAcquire), /Recover build lock/));
+        const saved = readEnvironmentFile(stateFile, "build_lock_holder");
+        assert.equal(JSON.parse(saved.build_lock_holder).fresh, false);
+        const post = Object.fromEntries(Object.entries(saved).map(([key, value]) => ["STATE_" + key, value]));
+        await withActionEnv({ ...semaphoreActionEnv, ...post }, () => postCleanup(verifiedAcquire));
+      })));
+      assert.equal(store.writes(), 2);
+      assert.deepEqual(store.state().holders, [{ ...holder, jobId: "42" }]);
+      assert.deepEqual(store.state().activeIncident, incident);
+    });
+  }
+});
+
+test("cancellation during verification cannot report a successful acquisition", async (t) => {
+  for (const backfill of [false, true]) {
+    await t.test(backfill ? "backfill" : "fresh admission", async () => {
+      const holder = withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-a");
+      const store = accountHealthFetchStore(accountHealthState(backfill ? [holder] : []));
+      let signaled = false;
+      let exitCode;
+      const originalExit = process.exit;
+      process.exit = (code) => { exitCode = code; };
+      try {
+        await withTempFile(async (outputFile) => {
+          await withActionEnv({ ...semaphoreActionEnv, GITHUB_OUTPUT: outputFile }, () =>
+            withVerifiedAcquire(async (url, request) => {
+              if (new URL(url).pathname === SEMAPHORE_STATE_PATH && request.method === "GET" && store.writes() && !signaled) {
+                signaled = true;
+                process.emit("SIGTERM", "SIGTERM");
+              }
+              return store.fetch(url, request);
+            }, () => assert.rejects(() => acquire(verifiedAcquire), /cancelled by SIGTERM/)));
+          assert.deepEqual(readEnvironmentFile(outputFile), {});
+        });
+      } finally {
+        process.exit = originalExit;
+      }
+      assert.equal(exitCode, 143);
+      assert.deepEqual(store.state().holders, []);
+      assert.equal(store.state().reservations[0].state, "quarantine");
+    });
+  }
+});
+
+test("cancellation cannot claim a holder before acquire has read the state", async () => {
+  const original = withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-a");
+  const state = accountHealthState([original], [], [], accountIncident());
+  const store = accountHealthFetchStore(state);
+  await withMockedFetch(store.fetch, () => runCancellationCleanup(verifiedAcquire, original, { signalName: "SIGTERM" }));
+  assert.equal(store.writes(), 0);
+  assert.deepEqual(store.state(), state);
+});
+
+test("post cleanup refuses a different admission after a successful acquire", async () => {
+  const store = accountHealthFetchStore(accountHealthState());
+  await withTempFile(async (stateFile) => withVerifiedAcquire(store.fetch, async () => {
+    await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile }, () => acquire(verifiedAcquire));
+    const replacement = { ...store.state().holder, acquiredAt: "2025-11-20T00:00:00.000Z" };
+    Object.assign(store.state(), accountHealthState([replacement]));
+    const saved = readEnvironmentFile(stateFile);
+    const post = Object.fromEntries(Object.entries(saved).map(([key, value]) => ["STATE_" + key, value]));
+    await withActionEnv({ ...semaphoreActionEnv, ...post }, () => postCleanup(verifiedAcquire));
+    assert.equal(store.writes(), 1);
+    assert.deepEqual(store.state(), accountHealthState([replacement]));
+  }));
+});
+
+test("a stored timestamp cannot add fields to post cleanup state", async () => {
+  const original = withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-a");
+  original.acquiredAt += "\r\nunexpected=value";
+  const store = accountHealthFetchStore(accountHealthState([original]));
+  await withTempFile(async (stateFile) => withVerifiedAcquire(store.fetch, async () => {
+    await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile }, () => acquire(verifiedAcquire));
+    const saved = readEnvironmentFile(stateFile);
+    assert.equal(saved.unexpected, undefined);
+    assert.equal(JSON.parse(saved.build_lock_holder).acquiredAt, original.acquiredAt);
+  }));
+});
+
+test("queue cleanup cannot arm post cleanup for an unrelated holder", async () => {
+  const caller = withRunner(semaphoreQueueEntry("owner/repo", "123", "playmode"), "runner-a");
+  const waiting = withRunner(semaphoreHolder("other/repo", "999", "playmode"), "runner-b");
+  const replacement = withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-c");
+  const incident = accountIncident();
+  const store = accountHealthFetchStore(accountHealthState([waiting], [caller]), {
+    afterWrite: (state, writes) => writes === 1 ? accountHealthState([replacement], [], [], incident) : state
+  });
+  await withTempFile(async (stateFile) => withImmediateTimers(() => withVerifiedAcquire(store.fetch, async () => {
+    await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile }, () =>
+      assert.rejects(() => acquire(verifiedAcquire), /Recover build lock/));
+    const saved = readEnvironmentFile(stateFile);
+    assert.equal(saved.build_lock_cleanup, "enabled");
+    const post = Object.fromEntries(Object.entries(saved).map(([key, value]) => ["STATE_" + key, value]));
+    await withActionEnv({ ...semaphoreActionEnv, ...post }, () => postCleanup(verifiedAcquire));
+  })));
+  assert.equal(store.writes(), 1);
+  assert.deepEqual(store.state(), accountHealthState([replacement], [], [], incident));
+});
+
+test("a drained upgrade after a conflicting backfill starts a separate admission", async (t) => {
+  for (const incident of [null, accountIncident()]) {
+    await t.test(incident ? "incident retraction" : "post cleanup", async () => {
+      const holder = withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-a");
+      const store = accountHealthFetchStore(lifecycleState([holder]), {
+        rejectWrites: (_proposed, writes) => {
+          if (writes !== 1) return false;
+          Object.assign(store.state(), accountHealthState());
+          return true;
+        },
+        afterWrite: (state) => ({ ...state, activeIncident: incident })
+      });
+      await withTempFile(async (stateFile) => withImmediateTimers(() => withVerifiedAcquire(async (url, request) => {
+        if (new URL(url).pathname === SEMAPHORE_CONFIG_PATH) {
+          return base64Content({ maxHolders: 1, runnerSerialization: true, resourceLifecycle: true }, "cfg");
+        }
+        return store.fetch(url, request);
+      }, async () => {
+        await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile }, () => incident
+          ? assert.rejects(() => acquire(verifiedAcquire), /Recover build lock/)
+          : acquire(verifiedAcquire));
+        const saved = readEnvironmentFile(stateFile, "build_lock_holder");
+        assert.equal(JSON.parse(saved.build_lock_holder).fresh, true);
+        const post = Object.fromEntries(Object.entries(saved).map(([key, value]) => ["STATE_" + key, value]));
+        await withActionEnv({ ...semaphoreActionEnv, ...post }, () => postCleanup(verifiedAcquire));
+      })));
+      assert.equal(store.writes(), 3);
+      assert.deepEqual(store.state().holders, []);
+      assert.deepEqual(store.state().activeIncident, incident);
+      assert.equal(store.state().reservations.length, incident ? 0 : 1);
+    });
+  }
+});
 
 test("idempotent acquire fails closed on a conflicting exact holder job ID", async () => {
   const holder = {
@@ -3008,7 +3810,7 @@ test("idempotent acquire fails closed on a conflicting exact holder job ID", asy
       if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
         return jsonResponse(200, {
           total_count: 1,
-          jobs: [{ id: 81, runner_name: "runner-a", status: "in_progress" }]
+          jobs: [{ id: 81, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" }]
         });
       }
       if (parsed.pathname === "/repos/o/r/git/ref/heads/lock-state") {
@@ -3024,7 +3826,7 @@ test("idempotent acquire fails closed on a conflicting exact holder job ID", asy
       return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
     }, async () => {
       await assert.rejects(
-        () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a" })),
+        () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a", checkRunId: "1234" })),
         /refusing conflicting exact job 81/
       );
     });
@@ -3033,6 +3835,164 @@ test("idempotent acquire fails closed on a conflicting exact holder job ID", asy
   assert.equal(putCalls, 0);
 });
 
+
+test("acquire must prove the existing job before reusing a holder or queue entry", async (t) => {
+  const base = "https://api.github.com/repos/owner/repo/check-runs/";
+  const previous = { id: 41, runner_name: "runner-a", status: "completed", check_run_url: base + "1234" };
+  const current = { id: 42, runner_name: "runner-a", status: "in_progress", check_run_url: base + "1235" };
+  const queued = { id: 43, runner_name: null, status: "queued", check_run_url: null };
+  const stale = [
+    { ...previous, status: "in_progress" }, { ...current, status: "queued", runner_name: null }
+  ];
+  for (const kind of ["holder", "queue"]) {
+    for (const [name, schemaVersion, jobs, config = {}, incident = false] of [
+      ["missing token", 1, [current], { githubToken: "" }],
+      ["ambiguous active jobs", 2, [current, { ...previous, status: "in_progress" }]],
+      ["empty check context", 3, stale, { checkRunId: "" }],
+      ["missing check context", 3, stale, { checkRunId: undefined }],
+      ["null sibling link", 3, [previous, current, queued]],
+      ["stale assignment", 3, stale],
+      ["missing selected link", 3, [previous, { ...current, check_run_url: undefined }]],
+      ["incomplete inventory", 4, [current, current]],
+      ["active incident", 5, stale, {}, true]
+    ]) {
+      await t.test(kind + " schema " + schemaVersion + " " + name, async () => {
+        const makeEntry = kind === "holder" ? semaphoreHolder : semaphoreQueueEntry;
+        const bound = { ...withRunner(makeEntry("owner/repo", "123", "playmode"), "runner-a"), jobId: "41" };
+        const state = {
+          ...semaphoreState(kind === "holder" ? [bound] : [], kind === "queue" ? [bound] : []),
+          schemaVersion, reservations: [], activeIncident: incident ? accountIncident() : null
+        };
+        if (schemaVersion === 1) delete state.holders;
+        const store = accountHealthFetchStore(state);
+        await withTempFile(async (stateFile) => {
+          await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile }, async () => {
+            await withMockedFetch(async (url, request) => {
+              const path = new URL(url).pathname;
+              if (path.endsWith("/jobs")) return jsonResponse(200, { total_count: jobs.length, jobs });
+              if (path === SEMAPHORE_CONFIG_PATH) {
+                return base64Content({ maxHolders: 1, runnerSerialization: schemaVersion >= 3 }, "cfg");
+              }
+              return store.fetch(url, request);
+            }, async (logs) => {
+              await assert.rejects(() => acquire(semaphoreConfig({
+                githubToken: "consumer", runnerId: "runner-a", checkRunId: "1235", registerPostCleanup: true,
+                ...config
+              })), /already bound to Actions job 41/);
+              assert.doesNotMatch(logs.join("\n"), /Already holds|Acquired wallstop/);
+            });
+          });
+          assert.deepEqual(readEnvironmentFile(stateFile), {});
+        });
+        assert.equal(store.writes(), 0);
+        assert.deepEqual(store.state(), state);
+      });
+    }
+  }
+});
+
+test("acquire and post cleanup keep a replacement exact job after a state change", async (t) => {
+  const bound = { ...withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-a"), jobId: "41" };
+  const job = { id: 42, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" };
+  for (const [name, known, incident] of [
+    ["unresolved caller", false, false],
+    ["different caller", true, false],
+    ["incident during verification", false, true]
+  ]) {
+    await t.test(name, async () => {
+      const replacement = accountHealthState([bound], [], [], incident ? accountIncident() : null);
+      const store = accountHealthFetchStore(accountHealthState(), { afterWrite: () => replacement });
+      const config = semaphoreConfig({
+        runnerId: "runner-a", githubToken: known ? "consumer" : "", checkRunId: "1234", registerPostCleanup: true
+      });
+      await withTempFile(async (stateFile) => {
+        await withImmediateTimers(() => withMockedFetch(async (url, request) => {
+          if (new URL(url).pathname.endsWith("/jobs")) return jsonResponse(200, { total_count: 1, jobs: [job] });
+          return store.fetch(url, request);
+        }, async () => {
+          await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile }, () =>
+            assert.rejects(() => acquire(config), /already bound to Actions job 41/));
+          assert.equal(store.writes(), 1);
+          const saved = readEnvironmentFile(stateFile);
+          assert.equal(saved.build_lock_cleanup, "enabled");
+          assert.equal(saved.build_lock_job_id, known ? "42" : undefined);
+          const post = Object.fromEntries(Object.entries(saved).map(([key, value]) => ["STATE_" + key, value]));
+          await withActionEnv({ ...semaphoreActionEnv, ...post }, () => postCleanup(config));
+          assert.equal(store.writes(), 1);
+          assert.deepEqual(store.state(), replacement);
+        }));
+      });
+    });
+  }
+});
+
+test("acquire preserves a verified job, an unbound legacy entry and a rerun queue advance", async (t) => {
+  const job = {
+    id: 42, runner_name: "runner-a", status: "in_progress",
+    check_run_url: "https://api.github.com/repos/owner/repo/check-runs/1235"
+  };
+  for (const [name, holder, jobId, attempt, schemaVersion = 5] of [
+    ["bound holder", true, "42", "1"],
+    ["bound queue", false, "42", "1"],
+    ["legacy holder", true, "", "1"],
+    ["legacy queue", false, "", "1"],
+    ["rerun replaces the old queue entry", false, "41", "2"],
+    ["schema 1 rerun replaces the old queue entry", false, "41", "2", 1],
+    ["schema 2 rerun replaces the old queue entry", false, "41", "2", 2]
+  ]) {
+    await t.test(name, async () => {
+      const entry = withRunner((holder ? semaphoreHolder : semaphoreQueueEntry)("owner/repo", "123", "playmode"), "runner-a");
+      if (jobId) entry.jobId = jobId;
+      const state = accountHealthState(holder ? [entry] : [], holder ? [] : [entry]);
+      const store = accountHealthFetchStore({ ...state, schemaVersion });
+      const config = semaphoreConfig({
+        githubToken: "consumer", runnerId: "runner-a", registerPostCleanup: true,
+        checkRunId: jobId === "42" ? "1235" : "1236"
+      });
+      await withTempFile(async (stateFile) => {
+        const env = { ...semaphoreActionEnv, GITHUB_RUN_ATTEMPT: attempt };
+        await withMockedFetch(async (url, request) => {
+          if (schemaVersion < 3 && new URL(url).pathname === SEMAPHORE_CONFIG_PATH) {
+            return base64Content({ maxHolders: 1 }, "cfg");
+          }
+          if (new URL(url).pathname.endsWith("/jobs")) return jsonResponse(200, { total_count: 1, jobs: [job] });
+          return store.fetch(url, request);
+        }, async () => {
+          await withActionEnv({ ...env, GITHUB_STATE: stateFile }, () => acquire(config));
+          assert.equal(store.state().holder.jobId, jobId === "42" ? "42" : undefined);
+          assert.equal(store.state().holder.runAttempt, attempt);
+          const saved = readEnvironmentFile(stateFile);
+          const post = Object.fromEntries(Object.entries(saved).map(([key, value]) => ["STATE_" + key, value]));
+          await withActionEnv({ ...env, ...post }, () => postCleanup(config));
+          assert.equal(store.state().holders.length, 0);
+          if (schemaVersion >= 4) assert.equal(store.state().reservations[0].state, "quarantine");
+        });
+      });
+    });
+  }
+});
+
+test("incident and cancellation cleanup recheck the job binding before every write", async () => {
+  const caller = withRunner(semaphoreQueueEntry("owner/repo", "123", "playmode"), "runner-a");
+  const incident = accountIncident();
+  const initial = accountHealthState([], [caller], [], incident);
+  const bound = accountHealthState([], [{ ...caller, jobId: "41" }], [], incident);
+  const store = accountHealthFetchStore(bound);
+  const config = semaphoreConfig({ runnerId: "runner-a" });
+  let reads = 0;
+  await withActionEnv(semaphoreActionEnv, () => withMockedFetch(async (url, request) => {
+    if (new URL(url).pathname === SEMAPHORE_STATE_PATH && request.method === "GET" && ++reads === 1) {
+      return base64Content(initial, "initial");
+    }
+    return store.fetch(url, request);
+  }, async () => {
+    await assert.rejects(() => acquire(config), /already bound to Actions job 41/);
+    await runCancellationCleanup(config, caller, { signalName: "SIGTERM" });
+  }));
+  assert.equal(reads, 4);
+  assert.equal(store.writes(), 0);
+  assert.deepEqual(store.state(), bound);
+});
 
 test("same-attempt queue refresh serializes a missing exact job ID", async () => {
   const originalNow = Date.now;
@@ -3053,7 +4013,7 @@ test("same-attempt queue refresh serializes a missing exact job ID", async () =>
           if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
             return jsonResponse(200, {
               total_count: 1,
-              jobs: [{ id: 82, runner_name: "runner-a", status: "in_progress" }]
+              jobs: [{ id: 82, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" }]
             });
           }
           if (parsed.pathname === "/repos/o/r/git/ref/heads/lock-state") {
@@ -3074,7 +4034,7 @@ test("same-attempt queue refresh serializes a missing exact job ID", async () =>
           return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
         }, async () => {
           await assert.rejects(
-            () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a" })),
+            () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a", checkRunId: "1234" })),
             /Timed out waiting for build lock/
           );
         });
@@ -3545,7 +4505,7 @@ test("fresh admission does not succeed when post-write state loses its proven ex
             if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
               return jsonResponse(200, {
                 total_count: 1,
-                jobs: [{ id: 91, runner_name: "runner-a", status: "in_progress" }]
+                jobs: [{ id: 91, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" }]
               });
             }
             if (parsed.pathname === "/repos/o/r/git/ref/heads/lock-state") {
@@ -3571,7 +4531,7 @@ test("fresh admission does not succeed when post-write state loses its proven ex
             return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
           }, async () => {
             await assert.rejects(
-              () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a" })),
+              () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a", checkRunId: "1234" })),
               /refusing conflicting exact job 91/
             );
           });
@@ -3693,7 +4653,7 @@ test("acquire takes a free slot alongside an active holder when max holders allo
         if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
           return jsonResponse(200, {
             total_count: 1,
-            jobs: [{ id: 73, runner_name: "runner-a", status: "in_progress" }]
+            jobs: [{ id: 73, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" }]
           });
         }
         if (parsed.pathname === "/repos/other/repo/actions/runs/888") {
@@ -3701,7 +4661,7 @@ test("acquire takes a free slot alongside an active holder when max holders allo
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
       }, async (logs) => {
-        await acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a" }));
+        await acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a", checkRunId: "1234" }));
 
         assert.match(logs.join("\n"), /Max concurrent holders: 2/);
       });
@@ -4026,6 +4986,7 @@ test("schema 3 cleanup uses exact holder id with a monotonic attempt fence", asy
       },
       {
         name: "same attempt can clean up from a different runner",
+        jobId: "41",
         storedRunner: "runner-dead",
         storedAttempt: "1",
         callerRunner: "github-hosted-fallback",
@@ -4061,6 +5022,7 @@ test("schema 3 cleanup uses exact holder id with a monotonic attempt fence", asy
     ]) {
       const storedIdentity = {
         ...withRunner(semaphoreQueueEntry("owner/repo", "123", "playmode"), ownership.storedRunner),
+        ...(ownership.jobId ? { jobId: ownership.jobId } : {}),
         runAttempt: ownership.storedAttempt
       };
       cases.push({
@@ -4873,7 +5835,8 @@ test("schema 4 scheduled reaping quarantines stale holders", async () => {
 test("schema 4 post cleanup quarantines held ownership", async () => {
   const held = withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-a");
   let state = lifecycleState([held]);
-  await withActionEnv({ ...semaphoreActionEnv, STATE_build_lock_cleanup: "enabled" }, async () => {
+  const proof = { schemaVersion: 4, acquiredAt: held.acquiredAt, jobId: "", fresh: true };
+  await withActionEnv({ ...semaphoreActionEnv, STATE_build_lock_cleanup: "enabled", STATE_build_lock_holder: JSON.stringify(proof) }, async () => {
     await withMockedFetch(async (url, options = {}) => {
       const parsed = new URL(url);
       if (parsed.pathname === "/repos/o/r/git/ref/heads/lock-state") return jsonResponse(200, { object: { sha: "branch" } });
@@ -5422,6 +6385,42 @@ test("schema 5 global incident blocks acquire immediately without growing the qu
   assert.deepEqual(store.state().queue, []);
 });
 
+
+test("an incident remains visible when a failed job lookup prevents ownership checks", async (t) => {
+  const incident = accountIncident({ runnerId: "runner-c" });
+  for (const location of ["queue", "holder"]) {
+    await t.test(location, async () => {
+      const entry = location === "queue" ? semaphoreQueueEntry : semaphoreHolder;
+      const bound = { ...withRunner(entry("owner/repo", "123", "playmode"), "runner-a"), jobId: "41" };
+      const state = accountHealthState(location === "holder" ? [bound] : [], location === "queue" ? [bound] : [], [], incident);
+      const store = accountHealthFetchStore(state);
+      const config = semaphoreConfig({
+        githubToken: "consumer", runnerId: "runner-a", checkRunId: "1234", registerPostCleanup: true
+      });
+      let lookups = 0;
+      await withTempFile((stateFile) => withTempFile(async (outputFile) => {
+        await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile, GITHUB_OUTPUT: outputFile }, () =>
+          withMockedFetch(async (url, request) => {
+            if (new URL(url).pathname.endsWith("/jobs")) {
+              lookups++;
+              return jsonResponse(403, { message: "jobs unavailable" });
+            }
+            return store.fetch(url, request);
+          }, () => assert.rejects(() => acquire(config), /already bound to Actions job 41/)));
+        const outputs = readEnvironmentFile(outputFile);
+        assert.equal(outputs.acquired, "false");
+        assert.equal(outputs["admission-result"], "account-blocked");
+        assert.equal(outputs["incident-id"], incident.incidentId);
+        assert.equal(outputs["resource-health"], "blocked");
+        assert.equal(outputs["resource-reason"], incident.reason);
+        assert.deepEqual(readEnvironmentFile(stateFile), {});
+      }));
+      assert.equal(lookups, 1);
+      assert.equal(store.writes(), 0);
+      assert.deepEqual(store.state(), state);
+    });
+  }
+});
 
 test("schema 5 immediate incident cleans only the caller's exact queued identity", async () => {
   const incident = accountIncident({ runnerId: "runner-c" });

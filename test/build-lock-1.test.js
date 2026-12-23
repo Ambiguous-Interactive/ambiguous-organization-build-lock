@@ -708,13 +708,18 @@ test("config validates acquire lifecycle requirements", async (t) => {
 });
 
 
-test("config parses PR head validation inputs", async () => {
+test("config reads the job check run ID and PR head validation inputs", async () => {
   const expectedHeadSha = "a".repeat(40);
   await withEnvironment(
     {
       "INPUT_LOCK-NAME": "wallstop-organization-builds",
       "INPUT_LOCK-REPOSITORY": "Ambiguous-Interactive/ambiguous-organization-build-lock",
       "INPUT_GITHUB-TOKEN": "workflow-token",
+      "INPUT_CHECK-RUN-ID": "41",
+      BUILD_LOCK_JOB_CHECK_RUN_ID: "1234",
+      BUILD_LOCK_REGISTER_POST_CLEANUP: "0",
+      GITHUB_WORKSPACE: path.resolve("other"),
+      GITHUB_ACTION_PATH: path.resolve(__dirname, "../.github/actions/acquire-build-lock"),
       "INPUT_PULL-REQUEST-NUMBER": "123",
       "INPUT_EXPECTED-HEAD-SHA": expectedHeadSha,
       GITHUB_REPOSITORY: authorizedConsumerEnv.GITHUB_REPOSITORY,
@@ -726,9 +731,20 @@ test("config parses PR head validation inputs", async () => {
     () => {
       const parsed = config();
       assert.deepEqual(
-        [parsed.githubToken, parsed.pullRequestNumber, parsed.expectedHeadSha],
-        ["workflow-token", "123", expectedHeadSha]
+        [parsed.githubToken, parsed.checkRunId, parsed.pullRequestNumber, parsed.expectedHeadSha],
+        ["workflow-token", "1234", "123", expectedHeadSha]
       );
+      delete process.env.BUILD_LOCK_JOB_CHECK_RUN_ID;
+      assert.equal(config().checkRunId, "", "ignore any stale caller input without a job context");
+      process.env.BUILD_LOCK_JOB_CHECK_RUN_ID = "42";
+      delete process.env.GITHUB_ACTION_PATH;
+      assert.equal(config().checkRunId, "", "never take a binding outside the public action");
+      process.env.GITHUB_ACTION_PATH = path.resolve("other/.github/actions/acquire-build-lock");
+      assert.equal(config().checkRunId, "", "an unrelated wrapper can have the same path suffix");
+      process.env.GITHUB_ACTION_PATH = path.resolve(__dirname, "../.github/actions/acquire-build-lock-with-cleanup");
+      assert.equal(config().checkRunId, "", "require the correct variant");
+      process.env.BUILD_LOCK_REGISTER_POST_CLEANUP = "1";
+      assert.equal(config().checkRunId, "42");
     }
   );
 });
@@ -838,6 +854,20 @@ test("only reviewed main native canary jobs can use the central repository lock"
     GITHUB_WORKFLOW_REF: `${central}/.github/workflows/qualify-native-unity-license.yml@refs/heads/main`,
     GITHUB_WORKFLOW_SHA: sha
   };
+  await t.test("a local canary wrapper uses the check context at its checked out path", async () => {
+    const workspace = path.resolve("test-workspace");
+    await withEnvironment({
+      ...env, GITHUB_JOB: "macos", GITHUB_WORKSPACE: workspace,
+      GITHUB_ACTION_PATH: path.join(workspace, ".github/actions/acquire-build-lock"),
+      BUILD_LOCK_REGISTER_POST_CLEANUP: "0", BUILD_LOCK_JOB_CHECK_RUN_ID: "42",
+      "INPUT_LOCK-NAME": "wallstop-organization-builds", "INPUT_CHECK-RUN-ID": "41",
+      BUILD_LOCK_APP_ID: "12345", BUILD_LOCK_APP_PRIVATE_KEY: testAppPrivateKey
+    }, () => {
+      assert.equal(config().checkRunId, "42");
+      process.env.GITHUB_ACTION_PATH = path.join(workspace, "other/.github/actions/acquire-build-lock");
+      assert.equal(config().checkRunId, "");
+    });
+  });
   for (const [name, job, mode, deviation, accepted] of [
     ["macOS lock", "macos", "acquire", {}, true],
     ["Linux release", "linux", "release", {}, true],
@@ -860,7 +890,7 @@ test("only reviewed main native canary jobs can use the central repository lock"
         if (accepted) {
           assert.equal(authorize().repository, central);
         } else {
-          assert.throws(authorize, /scheduled reaper or the protected native canary/);
+          assert.throws(authorize, /central reaper or the protected native canary/);
         }
       });
     });
@@ -888,7 +918,7 @@ test("authorization separates lock-repository reaping from consumer lock operati
         lockRepository: "Ambiguous-Interactive/ambiguous-organization-build-lock",
         mode: "acquire"
       }),
-      /only for the scheduled reaper/
+      /only for the central reaper/
     );
   });
   await withActionEnv(authorizedConsumerEnv, () => {
@@ -1950,9 +1980,7 @@ test("cancellation cleanup removes this run queue entry with a fresh cleanup pat
             stateBranch: "lock-state",
             statePath: "locks/wallstop-organization-builds.json"
           },
-          {
-            holderId: "owner/repo:123:perf-benchmarks:playmode"
-          },
+          state.queue[0],
           {
             requested: true,
             signalName: "SIGINT",
@@ -2118,7 +2146,7 @@ test("writeState does not mark rate-limit rejections as ambiguous writes", async
 });
 
 
-test("acquire succeeds idempotently when this run already holds the lock", async () => {
+test("acquire succeeds idempotently when this run attempt already holds the lock", async () => {
   const holder = {
     holderId: "owner/repo:123:perf-benchmarks:playmode",
     repository: "owner/repo",
@@ -2145,7 +2173,7 @@ test("acquire succeeds idempotently when this run already holds the lock", async
       {
         GITHUB_REPOSITORY: "owner/repo",
         GITHUB_RUN_ID: "123",
-        GITHUB_RUN_ATTEMPT: "2",
+        GITHUB_RUN_ATTEMPT: "1",
         GITHUB_WORKFLOW: "Perf",
         GITHUB_JOB: "perf-benchmarks",
         GITHUB_OUTPUT: outputFile,
@@ -2916,7 +2944,7 @@ test("acquire timeout includes holder context and cleans this run queue entry", 
                     leaseMinutes: 240,
                     pollSeconds: 1
                   }),
-                /holder=`other\/repo:999:perf-benchmarks:editmode`.*queue-position=1.*reason=`awaiting scheduled reaper/
+                /holder=`other\/repo:999:perf-benchmarks:editmode`.*queue-position=1.*reason=`awaiting central reaper/
               );
 
               assert.match(logs.join("\n"), /Build-lock cleanup after timeout: queue-cleaned/);
@@ -2999,6 +3027,7 @@ test("acquire publishes both wait phases and explains the wait it survived", asy
                       id: 77,
                       runner_name: "runner-a",
                       status: "in_progress",
+                      check_run_url: "https://api.github.com/repos/owner/repo/check-runs/1234",
                       created_at: "2026-06-06T00:00:00.000Z",
                       started_at: "2026-06-06T00:00:45.000Z"
                     }
@@ -3012,6 +3041,7 @@ test("acquire publishes both wait phases and explains the wait it survived", asy
             }, async (logs) => {
               await acquire(semaphoreConfig({
                 githubToken: "gh-token",
+                checkRunId: "1234",
                 runnerId: "runner-a",
                 timeoutMinutes: 30
               }));

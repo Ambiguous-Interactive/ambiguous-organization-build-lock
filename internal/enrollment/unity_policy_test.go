@@ -7460,6 +7460,9 @@ func TestUnityEnrollmentKeepsUnresolvedRemoteReusableWorkflowConservative(t *tes
 			),
 			nil,
 		)},
+		{"callee uses the internal acquire runner", remoteReusableResolver(
+			remoteReusableSnapshot()+"      - USES: "+lockActionPrefix+"acquire-build-lock/runner@"+testSHA+"\n", nil,
+		)},
 		{"caller forwards Unity credentials", remoteReusableResolver(remoteReusableSnapshot(), nil)},
 		{"caller inherits every secret", remoteReusableResolver(remoteReusableSnapshot(), nil)},
 	} {

@@ -4,9 +4,12 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+  repository_dispatch:
+    types: [build-lock-runner-blocked]
 
 concurrency:
-  group: build-lock-reaper
+  # A waiting request must not replace the next scheduled delivery.
+  group: ${{ github.event_name == 'repository_dispatch' && 'build-lock-reaper-requested' || 'build-lock-reaper' }}
   cancel-in-progress: false
 
 permissions:
@@ -16,6 +19,7 @@ permissions:
 jobs:
   reap:
     name: Reap stale Unity lock
+    if: github.event_name != 'repository_dispatch' || (github.ref == 'refs/heads/main' && github.ref_protected)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -96,6 +96,8 @@ const actionEnvNames = [
   "GITHUB_OUTPUT",
   "GITHUB_STEP_SUMMARY",
   "GITHUB_STATE",
+  "STATE_build_lock_job_id",
+  "STATE_build_lock_holder",
   "STATE_build_lock_cleanup"
 ];
 
@@ -219,7 +221,7 @@ async function withTempFile(callback) {
   }
 }
 
-function readEnvironmentFile(file) {
+function readEnvironmentFile(file, updatedName) {
   const entries = [];
   const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
   lines.forEach((line, index) => {
@@ -231,7 +233,7 @@ function readEnvironmentFile(file) {
     assert.notEqual(equals, 0, `${file}:${index + 1} must use a non-empty name, got ${JSON.stringify(line)}`);
     entries.push([line.slice(0, equals), line.slice(equals + 1)]);
   });
-  const names = entries.map(([name]) => name);
+  const names = entries.map(([name]) => name).filter((name) => name !== updatedName);
   assert.equal(new Set(names).size, names.length, `environment file must not contain duplicate names: ${names.join(", ")}`);
   return Object.fromEntries(entries);
 }

@@ -415,7 +415,7 @@ checked against real peer activity in the same window, instead of being read as
 an unexplained red suite. It never changes a release outcome, and a release
 never waits for it beyond its own small bounded budget.
 
-Cleanup ownership is keyed to the exact logical `holderId`. In schema 3, a
+Explicit release checks the exact logical `holderId`. In schema 3, a
 monotonic run-attempt fence prevents a late older attempt from deleting a newer
 rerun. `runnerId` controls admission only: a same-attempt fallback cleanup may
 execute on a different physical runner. A separate fallback job must pass the
@@ -427,6 +427,13 @@ exact value used by acquire. `GITHUB_RUN_ATTEMPT` is intentionally excluded so
 a rerun can clean older ownership. Explicit targets are restricted to the
 current repository and workflow run. The fallback passes its own non-empty
 `runner-id` after runner serialization is activated.
+
+Acquire and its post step have an extra check. If a holder or same-attempt
+queue entry has a numeric job ID, they must prove that ID before reuse
+or cleanup. A failed lookup leaves that entry in place. A rerun can
+replace an earlier attempt's queue entry. An entry without a numeric ID
+still uses the existing ownership checks. Explicit release keeps the
+fallback above, including when another job performs the release.
 
 A schema-5 `account-blocked` admission is an intentional nonzero, fail-closed
 result. The acquire action writes `acquired=false`, the exact `incident-id`, and
@@ -451,9 +458,11 @@ every acquired holder ID remains exactly reproducible by fallback cleanup.
 
 Consumers that want an additional cancellation backstop can replace
 `acquire-build-lock` with `acquire-build-lock-with-cleanup`. Keep the explicit
-release step. The post cleanup is best-effort and removes this run's queued
-request; under schema 4 it moves held ownership into quarantine because it
-cannot prove external resource cleanup.
+release step. The post step can remove this job's queued request.
+It needs the same admission time, schema and ownership to remove a holder.
+In schemas 4 and 5 it moves that holder into quarantine because it cannot
+prove external cleanup. During an account block it keeps any holder that
+predates this acquire call.
 
 Keep `runs-on` broad enough for all eligible Unity runners. The lock serializes
 only the licensed section; it should not be replaced with a single-runner label.
@@ -471,17 +480,35 @@ a newer schema than the running action fail closed with an upgrade error.
 Schema 3 adds `runnerId` to holders and queue entries. Compatible clients keep
 writing schema 2 until `runnerSerialization` is activated, then the state
 upgrades one-way so a temporary configuration outage cannot disable it.
-Every schema may also carry an optional numeric `jobId`. Acquire records it
-only when the Actions API identifies exactly one active job on the declared
-physical runner. Older clients preserve safety if they omit or drop this
-optional field: while the workflow run remains active, the scheduled reaper
-retains any holder or queue entry whose exact numeric job ID is unavailable.
+Every schema can carry a numeric `jobId`. To record it, acquire must
+find exactly one unfinished job on the declared runner. That job must
+be in progress and its check run must match the caller's check run.
+A stale list can still show the preceding job on the same runner.
+
+Both acquire actions pass the job context to their Node.js step.
+GitHub.com's [self repository reference](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax#runsstepsuses)
+keeps that step on the caller's chosen lock revision. Use the public
+actions only. Never call the inner `runner` directly. Neither public
+action accepts a check ID input. GitHub supplies [`job.check_run_id`](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context)
+for the current job. Acquire compares it with the selected job's
+[`check_run_url`](https://docs.github.com/en/rest/actions/workflow-jobs)
+in the existing attempt list. This check can reject a stale runner
+assignment. It cannot select a job. Acquire never requests the URL.
+Only a verified match logs `Verified the Actions job against the current check run.`
+If the check ID is missing, empty or malformed, acquire skips the jobs
+request. If the ID is valid, acquire checks it against the attempt list.
+Without a match, acquire records no new `jobId` and leaves
+`runner-wait-ms` empty. GitHub Enterprise Server does not support
+the `$/` reference. Acquire cannot reuse a bound
+holder or same-attempt queue entry without proving the job ID. The
+reaper keeps unbound entries while the workflow runs. It can still
+verify completion using an exact ID already in state.
 
 Schema 4 adds `reservations`. Confirmed resource cleanup creates a cooldown;
 unknown cleanup creates a non-expiring quarantine. Both consume capacity.
 Cooldowns expire automatically. A queued job may atomically reclaim a
 quarantine only on the same physical runner, preserving return-at-start
-recovery. Stale holders, post-action cleanup, and scheduled reaping become
+recovery. Stale holders, post-action cleanup, and central reaping become
 quarantines because those paths cannot prove the external activation was
 returned. Once schema 4 exists, configuration cannot downgrade lifecycle
 protection.
@@ -577,7 +604,8 @@ use mints a token restricted to the operation and repositories: the reaper
 requests Actions/Metadata, hosted runner preflights request runner inventory,
 and the central policy audit requests Contents for exact registered commits.
 Acquire and release never read cross-repository Actions state; an unreaped
-holder remains authoritative and admission fails closed.
+holder remains authoritative and admission fails closed. An acquire can ask
+the central reaper for an earlier scan with the existing writer token.
 
 The code retains a compatibility fallback that can mint an Actions/Metadata
 token from a legacy broad writer installation when reader credentials are
@@ -652,18 +680,22 @@ state an operator acts on, and the run names the same drift.
 
 ## Transient Auth Failures
 
-GitHub intermittently rejects valid tokens with `401 Bad credentials` (auth
-replica lag); GitHub's guidance is to retry after a short delay. All API calls
-therefore treat 401 as retryable within the standard backoff budget
+GitHub sometimes rejects valid tokens with `401 Bad credentials` due to auth
+replica lag. The shared build-lock API client retries 401 responses within
+the standard backoff budget
 (`BUILD_LOCK_API_MAX_ATTEMPTS`, `BUILD_LOCK_API_RETRY_BASE_MS`,
-`BUILD_LOCK_API_RETRY_MAX_MS`), and the acquire wait loop additionally keeps
-polling through 401s under a consecutive-failure grace window
+`BUILD_LOCK_API_RETRY_MAX_MS`). The acquire wait loop also keeps polling
+through 401s under a consecutive-failure grace window
 (`BUILD_LOCK_AUTH_GRACE_MS`, default 5 minutes; `0` restores fail-fast).
 Genuinely bad credentials still fail once the grace window is exhausted, and
 the holder-status poll continues to treat post-retry 401s as "status unknown"
 governed by the holder lease. On the release path the same 401 retries are
 bounded by that step's wall-clock deadline instead of the attempt ceiling; see
 [Release Retry Budget](#release-retry-budget).
+
+The optional [early reaper request](#stale-recovery) bypasses this retry
+policy. It uses the cached writer token only if it has not expired.
+It never refreshes the token or retries the request, even after a 401.
 
 Minting the GitHub App installation token is itself an API call, on its own small
 retry budget nested inside the call it serves. That budget is a fast inner loop,
@@ -825,6 +857,19 @@ keep the raw failure, and no such claim is made for either.
 
 ## Stale Recovery
 
+After joining the queue, a job that finds a holder on its own physical
+runner can request an early scan. It sends at most one
+`build-lock-runner-blocked` repository dispatch to this repository.
+The event carries no client data.
+The action uses at most three seconds of the current poll interval, within
+the acquire deadline. GitHub can reject, delay or drop the request. The
+job still waits for a state change. Only the central reaper checks other
+jobs. A terminal holder still enters quarantine on schema 5.
+
+This request cannot change how GitHub assigns runners before the action
+starts. Compare `runner-wait-ms` with `wait-ms` to locate the delay.
+Existing pins keep their previous behavior until consumers update.
+
 The `Reap stale build locks` workflow requests reaping every five minutes with
 cron `*/5 * * * *`; GitHub schedule delivery is best effort, not a guaranteed
 five-minute recovery cadence. The independent `Reaper delivery audit` requests
@@ -836,7 +881,8 @@ code says what the conclusion means; a conclusion the run cannot publish fails
 the run instead. The reason that keeps the run green also reaches the
 annotations tab as one warning naming the reason code, the thresholds, the alert
 issue, and the scheduled run when it has one. Scheduled/manual
-reaping uses a stable group with `cancel-in-progress: false`; proof-bearing
+reaping uses a stable group with `cancel-in-progress: false`. Early requests
+use their own group so they cannot replace a pending schedule. Proof-bearing
 recovery uses a separate workflow with no automatic concurrency cancellation.
 A new schedule cannot cancel running or pending recovery; concurrent state
 attempts remain inside the existing compare-and-swap retry contract. Before
@@ -854,13 +900,18 @@ run has completed, when its recorded numeric job ID is terminal, or when the
 lease has expired and the run cannot be proven active. It never infers a matrix
 job from runner timestamps: API and runner clocks can disagree, and sequential
 matrix legs can share one runner. If an active run's holder has no exact numeric
-job ID, the reaper retains it until run-level evidence becomes conclusive. The
-scheduled reaper alone evaluates staleness; acquire treats every observed holder
+job ID, the reaper retains it until run-level evidence becomes conclusive.
+Both acquisition and reaping require a complete job list for the attempt.
+A changing count, incomplete page, repeated ID or conflicting run identity
+prevents the list from proving a job ID or completion. Only one unfinished
+job can match the runner at acquisition. Its status must be `in_progress`.
+Its check URL must match the repository and the caller's check run ID.
+The central reaper alone evaluates staleness. Acquire treats every observed holder
 and queued entry as live until the reaper has reconciled it.
 
 Under schema 4 and 5, stale holders are quarantined instead of freed. A queued job
 on the same physical runner reclaims a quarantine first (return-at-start), which is
-the strongest recovery because it actually returns the seat. Under **schema 5** (account health enabled) the scheduled reaper also
+the strongest recovery because it actually returns the seat. Under **schema 5** (account health enabled) the central reaper also
 **auto-recovers a quarantine** once it confirms the owning run is terminal and the
 reservation has aged past the lease: it converts the quarantine to a cooldown so
 capacity is not pinned indefinitely (notably for quarantines tied to ephemeral
@@ -917,7 +968,7 @@ The audit never writes lock state and never relaxes the exact-ID portal proof
 that recovery requires.
 
 `stale-recovered` remains in the versioned output contract but is always false:
-consumer acquire no longer replaces stale holders. The scheduled reaper is the
+consumer acquire no longer replaces stale holders. The central reaper is the
 sole authority for cross-repository run observation and stale-state transitions.
 
 ## Dependabot Auto-Merge

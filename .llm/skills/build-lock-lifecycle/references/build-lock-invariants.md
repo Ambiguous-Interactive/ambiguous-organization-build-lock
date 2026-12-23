@@ -11,9 +11,14 @@
 - Holder and queue cleanup targets the caller's exact logical identity.
 - A newer run attempt cannot be deleted by an older attempt.
 - Schema versions newer than the client fail closed.
-- Stale ownership is handled by the scheduled reaper, not opportunistic
-  admission.
-- Scheduled reaping evaluates and checkpoints capacity-critical ownership
+- Only the central reaper checks stale ownership. After a queue entry
+  exists, a job blocked by a holder on its own runner may ask once for
+  an earlier scan. Use only a cached, unexpired token. Never start or
+  join a refresh for the request. Keep it inside one poll. Do not attach
+  client data, follow redirects, retry dispatch or infer admission.
+  Keep dispatch concurrency separate from scheduled scans. The delivery
+  audit must continue to measure scheduled runs only.
+- Central reaping evaluates and checkpoints capacity-critical ownership
   before routine queue cleanup. Save each proven holder change before the
   next lookup. Continue with the remaining original versions in the same scan.
   Missing or unrecognized run status cannot prove terminal ownership.
@@ -25,6 +30,37 @@
   and CAS verification that the ID survived admission or backfill. Never infer
   a job from runner/API clock windows or names; missing, malformed, ambiguous,
   mismatched, or concurrently dropped evidence retains an active run.
+  Before selecting a job by runner, check the entire attempt list for
+  stable counts, complete pages, unique job IDs and matching run metadata.
+  Bind a caller only to the sole unfinished job on its runner. Require
+  `in_progress` even when a queued job already names that runner.
+  Another running job with a missing or ambiguous runner can hide a match.
+  Require `job.check_run_id` and its exact check URL on that job in
+  the caller's repository. Reject malformed or duplicate URLs.
+  An input default permits an override. Pass the check ID directly
+  from the step context in the public composites. Keep the Node.js
+  step on the same revision with the GitHub.com `$/` reference.
+  Reject direct calls to the inner step in every consumer workflow
+  and action manifest in the audited snapshot. A checkout can skip,
+  change paths or select another revision. Do not infer that an unused
+  manifest in the snapshot is safe to ignore.
+  Never compare a check ID to a job ID or use it to choose a job.
+  Reject missing or malformed check IDs before requesting the job list.
+  Leave the job ID and runner wait empty in that case.
+  Keep run-level evidence for unbound entries. The reaper can
+  still verify existing exact IDs without the original check context.
+  Never reuse or clear a bound holder or same-attempt queue entry on
+  acquire without proving the same job ID. Check again on cleanup retries
+  and in the post step. Preserve queue advancement on reruns and explicit
+  release from a fallback job. Check for an incident after backfill as
+  well as after a new admission. Publish the incident even when
+  a job binding prevents cleanup. Save the proposed admission time,
+  schema, job ID and admission type before each opt-in holder write. Recheck
+  run, attempt, job and holder evidence on every implicit cleanup read.
+  Never invent a missing admission time or infer a holder from a queue
+  entry. Keep an older holder during an incident.
+  Check all legacy holder copies and queued duplicates before removing
+  duplicates. Never discard a sibling's numeric job ID on a state rewrite.
 - Invalid or contradictory cleanup diagnostics never veto exact ownership
   cleanup; degrade their evidence conservatively, preserve capacity as unsafe,
   and fail only after the cleanup attempt.

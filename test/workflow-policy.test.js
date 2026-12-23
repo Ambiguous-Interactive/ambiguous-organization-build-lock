@@ -43,6 +43,7 @@ const expectedWorkflowRunScriptSignatures = new Map([
   [
     "ci.yml",
     [
+      'test "$ACQUIRED" = false && test "$WAIT" = 0',
       "bash tools/workflows/ci.sh syntax",
       "node tools/llm-harness.mjs check",
       "go -C tools/actionlint run -mod=readonly github.com/rhysd/actionlint/cmd/actionlint -color",
@@ -3101,6 +3102,10 @@ test("workflow policy scanners handle top-level explicit mappings", () => {
   assert.equal(hasEffectivePermission(workflow, jobs[0].text, "contents", "write"), true);
 });
 
+// Scheduled and manual scans keep the same stable key. A new request
+// cannot replace a pending scheduled scan in GitHub's concurrency queue.
+const reapGroup = "${{ github.event_name == 'repository_dispatch' && 'build-lock-reaper-requested' || 'build-lock-reaper' }}";
+
 test("scheduled manual workflows declare stable concurrency", () => {
   const checkedWorkflows = [];
 
@@ -3112,7 +3117,8 @@ test("scheduled manual workflows declare stable concurrency", () => {
 
     checkedWorkflows.push(workflow);
     assert.ok(
-      hasStableConcurrencyGroup(workflowConcurrency(text)),
+      hasStableConcurrencyGroup(workflowConcurrency(text)) ||
+        (workflow === "reap-stale-locks.yml" && workflowConcurrency(text)?.group === reapGroup),
       `${workflow} must declare a workflow-level concurrency group that is stable across scheduled and manual runs`
     );
   }
@@ -3136,11 +3142,15 @@ test("reap stale locks workflow is reaping-only and cannot cancel recovery", () 
 
   assert.equal(workflowHasTrigger(text, "schedule"), true);
   assert.equal(workflowHasTrigger(text, "workflow_dispatch"), true);
+  assert.equal(workflowHasTrigger(text, "repository_dispatch"), true);
+  assert.match(text, /^  repository_dispatch:\s*\n    types: \[build-lock-runner-blocked\]$/m);
+  assert.doesNotMatch(text, /client_payload|github\.event\.|inputs\./);
+  assert.match(text, /^    if: github\.event_name != 'repository_dispatch' \|\| \(github\.ref == 'refs\/heads\/main' && github\.ref_protected\)$/m);
   assert.deepEqual(
     jobSections(text).map((job) => job.name),
     ["reap"]
   );
-  assert.equal(concurrency.group, "build-lock-reaper");
+  assert.equal(concurrency.group, reapGroup);
   assert.equal(concurrency["cancel-in-progress"], "false");
   assert.ok(reapActionStep, "reap job must call the local reap-stale-locks action");
   assert.equal(reapActionStep.with["lock-name"], "wallstop-organization-builds");
