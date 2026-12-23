@@ -435,7 +435,13 @@ touches a Dependabot pull request.
    current head immediately before expensive setup and again before acquire.
 5. Acquire immediately before the activation-capable section. Pass a stable,
    non-empty `runner.name` and set lifecycle downgrade guards compatible with
-   the committed live configuration.
+   the committed live configuration. Use a public acquire action only.
+   Never call its internal `runner` directly or supply a check ID.
+   GitHub.com resolves a [`$/` reference](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax#runsstepsuses)
+   in a composite at that action's revision. The audit checks workflows
+   and all `action.yml` and `action.yaml` files in the consumer snapshot
+   for direct calls, even in unused actions. It cannot verify other
+   revisions that a checkout might select at run time.
 6. Keep activation, tests/build, return, central evidence classification, release,
    and the final cleanup gate in one job on one physical runner identity. Use
    bounded activation retry for transient seat handoff.
@@ -813,6 +819,7 @@ edits.
 | `missing-unity-aggregate` | Emit the exact-shape hosted aggregate that covers the licensed job. See item 10 and the exact static shape note. |
 | `missing-unity-editor-check` | Invoke the pinned `ensure-unity-editor` action with the exact inputs in the reviewed prefix: in new or edited workflows only a current-PR-head guard with a timeout of two minutes or less may precede it. See item 3. |
 | `missing-unity-return` | Run the pinned central `return-unity-license` action. See item 7. |
+| `internal-acquire-reference` | Use the public acquire action on GitHub.com. Only its own step may call the internal `runner`. Never supply a check ID. |
 | `mutable-acquire-ref` | Pin acquire to a full 40-character commit SHA. |
 | `mutable-action-ref` | Pin every remote action to a reviewed full commit SHA. See item 1. |
 | `mutable-reusable-ref` | Pin every reusable workflow call to a full commit SHA. See item 1. |

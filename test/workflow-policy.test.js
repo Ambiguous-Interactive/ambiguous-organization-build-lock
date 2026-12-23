@@ -43,6 +43,7 @@ const expectedWorkflowRunScriptSignatures = new Map([
   [
     "ci.yml",
     [
+      'test "$ACQUIRED" = false && test "$WAIT" = 0',
       "bash tools/workflows/ci.sh syntax",
       "node tools/llm-harness.mjs check",
       "go -C tools/actionlint run -mod=readonly github.com/rhysd/actionlint/cmd/actionlint -color",

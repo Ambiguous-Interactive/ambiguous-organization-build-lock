@@ -11,10 +11,6 @@ inputs:
   runner-id:
     description: Stable physical runner identity. Required when runner serialization is activated.
     required: false
-  check-run-id:
-    description: Leave the default. Without the current check run ID, acquire records no job ID or runner wait.
-    required: false
-    default: ${{ job.check_run_id }}
   github-token:
     description: >-
       GitHub token with Actions read access, plus pull request read access for PR
@@ -57,46 +53,77 @@ inputs:
     default: "0"
 outputs:
   acquired:
+    value: ${{ steps.acquire.outputs.acquired }}
     description: "true when this action acquired the lock."
   lock-name:
+    value: ${{ steps.acquire.outputs.lock-name }}
     description: Acquired lock name.
   holder-id:
+    value: ${{ steps.acquire.outputs.holder-id }}
     description: Unique holder identity for this run.
   state-sha:
+    value: ${{ steps.acquire.outputs.state-sha }}
     description: Lock-state file SHA after acquire.
   wait-ms:
+    value: ${{ steps.acquire.outputs.wait-ms }}
     description: >-
       Milliseconds this action spent before its outcome. Measured from the start of the
       acquire routine, after the action reads its inputs. Covers the organization FIFO
       wait and this action's own setup reads. Excludes the time before the job reached a
       runner; runner-wait-ms reports that time.
   runner-wait-ms:
+    value: ${{ steps.acquire.outputs.runner-wait-ms }}
     description: >-
       Milliseconds the job waited for a GitHub runner before this action could start.
       The exact job's Actions timeline supplies this measurement. Verification
-      needs github-token, runner-id and check-run-id. An unverified wait stays
-      empty. A verified wait under the timeline's one-second resolution reports 0.
+      needs github-token, runner-id and the current check ID. Without a match,
+      the wait stays empty. A verified wait under the timeline's one-second resolution reports 0.
       An unproven wait is never 0.
   queue-position:
+    value: ${{ steps.acquire.outputs.queue-position }}
     description: >-
       1-based organization FIFO position where this caller waited, and 0 when no holder or
       reservation ever withheld it. An acquired run reports where it waited. A timed out
       run reports its last observed poll, and its summary reports the same number.
   attempts:
+    value: ${{ steps.acquire.outputs.attempts }}
     description: Poll iterations in the acquire wait loop.
   stale-recovered:
+    value: ${{ steps.acquire.outputs.stale-recovered }}
     description: Always false. Only the central reaper handles stale holders.
   quarantine-recovered:
+    value: ${{ steps.acquire.outputs.quarantine-recovered }}
     description: "true when this acquire atomically reclaimed a quarantine on the same physical runner."
   admission-result:
+    value: ${{ steps.acquire.outputs.admission-result }}
     description: "acquired, timeout, account-blocked, account-blocked-cleanup-failed, superseded, pr-head-check-failed, or pr-head-cleanup-failed."
   incident-id:
+    value: ${{ steps.acquire.outputs.incident-id }}
     description: Active global incident ID when admission is account-blocked.
   resource-health:
+    value: ${{ steps.acquire.outputs.resource-health }}
     description: Effective resource health observed during admission.
   resource-reason:
+    value: ${{ steps.acquire.outputs.resource-reason }}
     description: Stable resource reason code when admission is blocked.
 runs:
-  using: node24
-  main: ../../dist/acquire-with-cleanup.js
-  post: ../../dist/post-cleanup.js
+  using: composite
+  steps:
+    - id: acquire
+      uses: $/.github/actions/acquire-build-lock-with-cleanup/runner
+      env:
+        BUILD_LOCK_JOB_CHECK_RUN_ID: ${{ job.check_run_id }}
+      with:
+        lock-name: ${{ inputs.lock-name }}
+        holder-id-suffix: ${{ inputs.holder-id-suffix }}
+        runner-id: ${{ inputs.runner-id }}
+        github-token: ${{ inputs.github-token }}
+        pull-request-number: ${{ inputs.pull-request-number }}
+        expected-head-sha: ${{ inputs.expected-head-sha }}
+        lock-repository: ${{ inputs.lock-repository }}
+        state-branch: ${{ inputs.state-branch }}
+        timeout-minutes: ${{ inputs.timeout-minutes }}
+        lease-minutes: ${{ inputs.lease-minutes }}
+        poll-seconds: ${{ inputs.poll-seconds }}
+        require-resource-lifecycle: ${{ inputs.require-resource-lifecycle }}
+        minimum-release-cooldown-seconds: ${{ inputs.minimum-release-cooldown-seconds }}

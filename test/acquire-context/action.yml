@@ -1,0 +1,22 @@
+name: Check nested acquire context
+description: Exercise job context, outputs and post state without lock access.
+inputs:
+  expected:
+    description: The check ID from the calling job.
+    required: true
+outputs:
+  acquired:
+    description: A false value must reach the workflow.
+    value: ${{ steps.probe.outputs.acquired }}
+  wait:
+    description: Zero must reach the workflow.
+    value: ${{ steps.probe.outputs.wait }}
+runs:
+  using: composite
+  steps:
+    - id: probe
+      uses: $/test/acquire-context/runner
+      env:
+        BUILD_LOCK_JOB_CHECK_RUN_ID: ${{ job.check_run_id }}
+      with:
+        expected: ${{ inputs.expected }}

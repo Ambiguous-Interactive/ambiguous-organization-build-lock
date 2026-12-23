@@ -35,6 +35,21 @@ jobs:
             go.sum
             tools/actionlint/go.sum
 
+      - name: Verify the nested job context and post cleanup state
+        id: context-probe
+        uses: ./test/acquire-context
+        with:
+          expected: ${{ job.check_run_id }}
+        env:
+          PROBE_PARENT: inherited
+          BUILD_LOCK_JOB_CHECK_RUN_ID: stale
+
+      - name: Check the nested action outputs
+        env:
+          ACQUIRED: ${{ steps.context-probe.outputs.acquired }}
+          WAIT: ${{ steps.context-probe.outputs.wait }}
+        run: test "$ACQUIRED" = false && test "$WAIT" = 0
+
       - name: Check JavaScript syntax
         run: bash tools/workflows/ci.sh syntax
 

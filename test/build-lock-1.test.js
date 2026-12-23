@@ -715,7 +715,11 @@ test("config reads the job check run ID and PR head validation inputs", async ()
       "INPUT_LOCK-NAME": "wallstop-organization-builds",
       "INPUT_LOCK-REPOSITORY": "Ambiguous-Interactive/ambiguous-organization-build-lock",
       "INPUT_GITHUB-TOKEN": "workflow-token",
-      "INPUT_CHECK-RUN-ID": "1234",
+      "INPUT_CHECK-RUN-ID": "41",
+      BUILD_LOCK_JOB_CHECK_RUN_ID: "1234",
+      BUILD_LOCK_REGISTER_POST_CLEANUP: "0",
+      GITHUB_WORKSPACE: path.resolve("other"),
+      GITHUB_ACTION_PATH: path.resolve(__dirname, "../.github/actions/acquire-build-lock"),
       "INPUT_PULL-REQUEST-NUMBER": "123",
       "INPUT_EXPECTED-HEAD-SHA": expectedHeadSha,
       GITHUB_REPOSITORY: authorizedConsumerEnv.GITHUB_REPOSITORY,
@@ -730,6 +734,17 @@ test("config reads the job check run ID and PR head validation inputs", async ()
         [parsed.githubToken, parsed.checkRunId, parsed.pullRequestNumber, parsed.expectedHeadSha],
         ["workflow-token", "1234", "123", expectedHeadSha]
       );
+      delete process.env.BUILD_LOCK_JOB_CHECK_RUN_ID;
+      assert.equal(config().checkRunId, "", "ignore any stale caller input without a job context");
+      process.env.BUILD_LOCK_JOB_CHECK_RUN_ID = "42";
+      delete process.env.GITHUB_ACTION_PATH;
+      assert.equal(config().checkRunId, "", "never take a binding outside the public action");
+      process.env.GITHUB_ACTION_PATH = path.resolve("other/.github/actions/acquire-build-lock");
+      assert.equal(config().checkRunId, "", "an unrelated wrapper can have the same path suffix");
+      process.env.GITHUB_ACTION_PATH = path.resolve(__dirname, "../.github/actions/acquire-build-lock-with-cleanup");
+      assert.equal(config().checkRunId, "", "require the correct variant");
+      process.env.BUILD_LOCK_REGISTER_POST_CLEANUP = "1";
+      assert.equal(config().checkRunId, "42");
     }
   );
 });
@@ -839,6 +854,20 @@ test("only reviewed main native canary jobs can use the central repository lock"
     GITHUB_WORKFLOW_REF: `${central}/.github/workflows/qualify-native-unity-license.yml@refs/heads/main`,
     GITHUB_WORKFLOW_SHA: sha
   };
+  await t.test("a local canary wrapper uses the check context at its checked out path", async () => {
+    const workspace = path.resolve("test-workspace");
+    await withEnvironment({
+      ...env, GITHUB_JOB: "macos", GITHUB_WORKSPACE: workspace,
+      GITHUB_ACTION_PATH: path.join(workspace, ".github/actions/acquire-build-lock"),
+      BUILD_LOCK_REGISTER_POST_CLEANUP: "0", BUILD_LOCK_JOB_CHECK_RUN_ID: "42",
+      "INPUT_LOCK-NAME": "wallstop-organization-builds", "INPUT_CHECK-RUN-ID": "41",
+      BUILD_LOCK_APP_ID: "12345", BUILD_LOCK_APP_PRIVATE_KEY: testAppPrivateKey
+    }, () => {
+      assert.equal(config().checkRunId, "42");
+      process.env.GITHUB_ACTION_PATH = path.join(workspace, "other/.github/actions/acquire-build-lock");
+      assert.equal(config().checkRunId, "");
+    });
+  });
   for (const [name, job, mode, deviation, accepted] of [
     ["macOS lock", "macos", "acquire", {}, true],
     ["Linux release", "linux", "release", {}, true],
@@ -1951,9 +1980,7 @@ test("cancellation cleanup removes this run queue entry with a fresh cleanup pat
             stateBranch: "lock-state",
             statePath: "locks/wallstop-organization-builds.json"
           },
-          {
-            holderId: "owner/repo:123:perf-benchmarks:playmode"
-          },
+          state.queue[0],
           {
             requested: true,
             signalName: "SIGINT",
@@ -2119,7 +2146,7 @@ test("writeState does not mark rate-limit rejections as ambiguous writes", async
 });
 
 
-test("acquire succeeds idempotently when this run already holds the lock", async () => {
+test("acquire succeeds idempotently when this run attempt already holds the lock", async () => {
   const holder = {
     holderId: "owner/repo:123:perf-benchmarks:playmode",
     repository: "owner/repo",
@@ -2146,7 +2173,7 @@ test("acquire succeeds idempotently when this run already holds the lock", async
       {
         GITHUB_REPOSITORY: "owner/repo",
         GITHUB_RUN_ID: "123",
-        GITHUB_RUN_ATTEMPT: "2",
+        GITHUB_RUN_ATTEMPT: "1",
         GITHUB_WORKFLOW: "Perf",
         GITHUB_JOB: "perf-benchmarks",
         GITHUB_OUTPUT: outputFile,

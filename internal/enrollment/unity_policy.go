@@ -328,6 +328,9 @@ func AnalyzeUnityEnrollment(snapshot Snapshot, policy UnityEnrollmentPolicy) (Un
 		}
 	}
 	sort.Strings(workflowPaths)
+	if err := base.loadActionManifests(); err != nil {
+		return UnityEnrollmentResult{}, err
+	}
 
 	coveredLanes := make(map[string][]licensedLane)
 	for _, workflowPath := range workflowPaths {
@@ -3902,7 +3905,7 @@ func (a *unityPolicyAnalyzer) flattenedSteps(
 	result := make([]flattenedUnityStep, 0, len(steps))
 	for index, step := range steps {
 		uses := stepUses(step)
-		if !strings.HasPrefix(uses, "./") {
+		if !strings.HasPrefix(uses, "./") || internalAcquireReference(uses) {
 			result = append(result, flattenedUnityStep{
 				node:                step,
 				scope:               scope,

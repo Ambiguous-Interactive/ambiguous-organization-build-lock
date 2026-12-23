@@ -119,6 +119,114 @@ func TestForeignOrganizationActionFilesAreRejectedThroughCompositeActions(t *tes
 	}
 }
 
+func TestInternalAcquireRunnerRequiresPublicAction(t *testing.T) {
+	for _, action := range []string{"acquire-build-lock", "acquire-build-lock-with-cleanup"} {
+		const prefix = "Ambiguous-Interactive/ambiguous-organization-build-lock/.github/actions/"
+		for _, suffix := range []string{"/runner", "/RuNNer/", "/test/../runner", `\runner`} {
+			uses := prefix + action + suffix + "@" + testSHA
+			for _, wrapper := range []string{"", "./.github/actions/alias", "$/.github/actions/alias"} {
+				files := map[string]string{}
+				step := uses
+				if wrapper != "" {
+					step = wrapper
+					files[".github/actions/alias/action.yml"] = "name: alias\nruns:\n  using: composite\n  steps:\n    - uses: " + uses + "\n"
+				}
+				files[".github/workflows/ci.yml"] = workflow(safeWorkflowConcurrency, "", "      - uses: "+step+"\n")
+				findings, err := AnalyzeCancellationSafety(fixture(files))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(findingCodes(findings), "internal-acquire-reference:") {
+					t.Errorf("direct internal acquire %q, wrapper %q: %s", uses, wrapper, findingCodes(findings))
+				}
+			}
+		}
+	}
+}
+
+func TestInternalAcquireSourcesIgnoreCheckoutLayout(t *testing.T) {
+	const checkout = "      - uses: actions/checkout@" + testSHA + "\n"
+	const call = "      - Uses: $/wrapper\n"
+	const ref = lockActionPrefix + "acquire-build-lock-with-cleanup/runner@" + testSHA
+	for _, tc := range []struct{ steps, hidden string }{
+		{"      - run: echo disconnected\n", "unused/ACTION.YAML"},
+		{checkout + "        with: {path: ./src}\n" + call, "inner/action.yml"},
+		{checkout + "        with: {path: '.\\src'}\n" + call, "inner/action.yml"},
+		{checkout + "        with: {ref: release, path: ' src '}\n" + call, "src/inner/action.yml"},
+		{checkout + "        with:\n          path: |\n            src\n" + call, "inner/action.yml"},
+		{checkout + "        if: false\n        with: {path: src}\n" + call + "        if: always()\n", "src/inner/action.yml"},
+		{checkout + "      - uses: ./src/inner\n" + checkout + "        with: {path: src}\n", "src/inner/action.yml"},
+		{checkout + "        with: {path: src}\n" + call + "  OtherJob:\n    steps:\n" + call, "inner/action.yml"},
+	} {
+		steps, hidden := tc.steps, tc.hidden
+		files := map[string]string{
+			".github/workflows/ci.yml": workflow(safeWorkflowConcurrency, "", steps),
+			"wrapper/action.yml":       "runs:\n  using: composite\n  steps:\n    - uses: ././src/inner\n",
+			"src/inner/action.yml":     "runs:\n  using: node24\n  main: index.js\n",
+			"inner/action.yml":         "runs:\n  using: node24\n  main: index.js\n",
+		}
+		files[hidden] = "RUNS:\n  Using: composite\n  Steps:\n    - USES: " + ref + "\n    - uses: " + ref + "\n"
+		findings, err := AnalyzeCancellationSafety(fixture(files))
+		if err != nil || findingCodes(findings) != "internal-acquire-reference:"+hidden+":" {
+			t.Fatalf("cancellation audit for %q: %v %v", steps, findings, err)
+		}
+		result, err := AnalyzeUnityEnrollment(unityFixture(files), unityAuditPolicy())
+		if err != nil || findingCodes(result.Findings) != "internal-acquire-reference:"+hidden+":" {
+			t.Fatalf("Unity audit for %q: %v %v", steps, result.Findings, err)
+		}
+	}
+}
+
+func TestActionSourcesFailInStableOrder(t *testing.T) {
+	files := map[string]string{"z/action.yml": "[", "a/action.yaml": "["}
+	_, first := AnalyzeCancellationSafety(fixture(files))
+	_, second := AnalyzeUnityEnrollment(unityFixture(files), unityAuditPolicy())
+	for _, err := range []error{first, second} {
+		if err == nil || !strings.Contains(err.Error(), "a/action.yaml") {
+			t.Errorf("expected the first invalid manifest, got %v", err)
+		}
+	}
+}
+
+func TestInternalAcquireSourceBoundaries(t *testing.T) {
+	const file = ".github/workflows/build.yml"
+	const inner = ".github/actions/acquire-build-lock/runner"
+	const root = "Jobs:\n  KeepMyCase:\n    env: {Value: a, VALUE: b}\n    Steps:\n"
+	for _, ref := range []string{"$/src@v1/" + inner, "./src@v1/" + inner, "$/" + inner,
+		"./" + inner + "/../runner/", lockActionPrefix + "acquire-build-lock/runner@" + testSHA} {
+		files := map[string]string{file: root + "      - USES: " + ref + "\n"}
+		files["src@v1/"+inner+"/action.yml"] = "runs:\n  using: node24\n  main: index.js\n"
+		findings, err := AnalyzeCancellationSafety(fixture(files))
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := AnalyzeUnityEnrollment(unityFixture(files), unityAuditPolicy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, codes := range []string{findingCodes(findings), findingCodes(result.Findings)} {
+			if !strings.Contains(codes, "internal-acquire-reference:"+file+":KeepMyCase") {
+				t.Errorf("missed %q in %s", ref, codes)
+			}
+		}
+		if !strings.Contains(findingCodes(findings), "unsafe-workflow-queue:") || len(result.Inventory) == 0 {
+			t.Errorf("treated prohibited runner %q as unlicensed", ref)
+		}
+	}
+	bad := root + "      - uses: " + acquire + "\n        USES: ./" + inner + "\n"
+	if _, err := AnalyzeCancellationSafety(fixture(map[string]string{file: bad})); err == nil {
+		t.Error("accepted a duplicate keyword")
+	}
+	files := map[string]string{
+		file: workflow(safeWorkflowConcurrency, "", directAcquireStep()+"      - run: |\n          echo 'uses: ./"+inner+"'\n"),
+		"action.yml": "inputs:\n  uses: {default: ./" + inner + "}\nruns:\n  using: composite\n  steps:\n" +
+			"    - uses: " + lockActionPrefix + "acquire-build-lock-with-cleanup@" + testSHA + "\n      with:\n        uses: ./" + inner + "\n",
+	}
+	if findings, err := AnalyzeCancellationSafety(fixture(files)); err != nil || len(findings) != 0 {
+		t.Errorf("public actions or examples triggered a finding: %v %v", findings, err)
+	}
+}
+
 func TestCancellationPolicyDirectBoundaries(t *testing.T) {
 	tests := []struct {
 		name                string

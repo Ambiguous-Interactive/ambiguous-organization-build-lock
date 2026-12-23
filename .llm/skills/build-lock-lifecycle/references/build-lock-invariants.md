@@ -37,6 +37,13 @@
   Another running job with a missing or ambiguous runner can hide a match.
   Require `job.check_run_id` and its exact check URL on that job in
   the caller's repository. Reject malformed or duplicate URLs.
+  An input default permits an override. Pass the check ID directly
+  from the step context in the public composites. Keep the Node.js
+  step on the same revision with the GitHub.com `$/` reference.
+  Reject direct calls to the inner step in every consumer workflow
+  and action manifest in the audited snapshot. A checkout can skip,
+  change paths or select another revision. Do not infer that an unused
+  manifest in the snapshot is safe to ignore.
   Never compare a check ID to a job ID or use it to choose a job.
   Reject missing or malformed check IDs before requesting the job list.
   Leave the job ID and runner wait empty in that case.
@@ -46,7 +53,12 @@
   acquire without proving the same job ID. Check again on cleanup retries
   and in the post step. Preserve queue advancement on reruns and explicit
   release from a fallback job. Check for an incident after backfill as
-  well as after a new admission.
+  well as after a new admission. Publish the incident even when
+  a job binding prevents cleanup. Save the proposed admission time,
+  schema, job ID and admission type before each opt-in holder write. Recheck
+  run, attempt, job and holder evidence on every implicit cleanup read.
+  Never invent a missing admission time or infer a holder from a queue
+  entry. Keep an older holder during an incident.
   Check all legacy holder copies and queued duplicates before removing
   duplicates. Never discard a sibling's numeric job ID on a state rewrite.
 - Invalid or contradictory cleanup diagnostics never veto exact ownership

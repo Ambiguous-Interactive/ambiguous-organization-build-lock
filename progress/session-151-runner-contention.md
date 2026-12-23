@@ -133,16 +133,49 @@ and three permission cases. All 82 finished job records had the expected URL
 format. Each URL was unique within its attempt. These records cannot show
 what the API returned at admission.
 
-Both acquire actions use the job context by default. Compare the selected
+Both acquire actions use the job context. Compare the selected
 job's URL with the expected repository and check ID. Reject malformed
 or duplicate links. Never fetch the URL or use the check ID as the job ID.
 The test now keeps both entries while the workflow runs.
 
+PR review reproduced the same failure with a caller-supplied check ID.
+An input default let job 42 supply the check ID for job 41. The earlier
+job matched. Its completion made both live entries eligible for removal.
+Node.js action metadata cannot set a step environment. Each public action
+now contains one step. Its environment takes the ID from the job context.
+No check ID comes from caller inputs. A [self repository reference](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax#runsstepsuses)
+selects the Node.js action at the same revision. Keep post cleanup only
+on the opt-in variant. Both Windows machines reported runner 2.338.2.
+Test the nested step in CI without a license or App credential.
+
+Require the public action directory before using the check ID. A test
+supplied a different location with the same final path components.
+It passed the first suffix check. Compare the full path instead.
+The enrollment audit must reject direct references to the inner
+actions. Following calls missed a workspace action inside a self
+reference. An attempted fix relied on checkout order. It stopped at
+a conditional checkout and lost 41 jobs in a replay of eight saved
+consumer snapshots. A later fix still missed a skipped checkout
+before an `always()` step. A multiline path and a different checkout
+revision also exposed limits of that approach.
+
+Check each workflow and action manifest in the snapshot directly.
+The rule applies even when another job or a checkout hides the call.
+Keep job IDs, custom inputs and shell examples intact. This checks
+the audited source. It cannot certify files from a different revision
+that a workflow might select later.
+
+A stale cleanup setting also made the explicit-only action expect
+the wrong directory. Each entry point now sets its own cleanup mode.
+The test starts each one with the opposite setting.
+
 - The digest matched the official [runner 2.338.2 release](https://github.com/actions/runner/releases/tag/v2.338.2).
   The offline tests used its template reader, evaluator and action schema
-  without registration. Both action manifests passed all five tests with
+  without registration. Both public actions passed all five tests with
   synthetic job context. One test omitted the ID. Four used numeric IDs.
-  This does not prove that a hosted job supplies the ID.
+  A stale input and inherited environment value could not override it.
+  Each test checked all 13 original inputs and 14 outputs, including
+  false, zero and an unknown wait. This tests the expressions offline.
 - A second replay used fresh check URLs for all 688 job records from
   the 89 attempts above. All 143 target jobs matched. Acquire rejected
   all 143 incorrect check IDs. An earlier version also bound all 143
@@ -177,13 +210,41 @@ exposed this problem.
 
 Require the same job ID before acquire can reuse a bound holder or a
 same-attempt queue entry. Apply this rule even when the lookup lacked a
-token. Check before incident handling and on each cleanup read. The post
+token. Check before each cleanup write, including incident cleanup. The post
 step uses the job ID saved by acquire. A replacement job keeps its entry
 even after a previous write registered post cleanup. Tests cover schemas
 1 through 5, cancellation and a change during incident cleanup. A second
 test exposed an incident during job ID backfill. Check for an incident
-again before reporting success or registering post cleanup. Keep explicit
-release available to a fallback job on another runner.
+again before reporting success. Keep explicit release available to a
+fallback job on another runner.
+
+PR #451 review found that a failed job lookup hid an active incident
+when the caller had a bound queue entry. Tests reproduced the missing
+outputs for both a queue entry and a holder. Report `account-blocked`
+and the incident ID even when ownership is uncertain. Keep the entry.
+
+Review also found a gap between the write that added a job ID to a
+holder and the read that verified the write. A test saw no post cleanup
+state at the write. Register the optional post step before that write.
+On each cleanup read, check the schema, job ID, run, attempt and runner
+where the schema records it. Preserve the original unbound holder and
+any replacement. Keep an existing holder during an active incident. Tests
+cover failed verification, a conflict during post cleanup and a write
+that becomes visible on the second cancellation check.
+
+Further tests replaced a new holder before incident cleanup and after a
+write conflict. Both paths removed the replacement. A queue entry also
+enabled post cleanup of a different holder. Save the admission time,
+schema, job ID and origin of each holder in one JSON value for the post
+step. Check the current holder on each read. Only retract the matching
+new admission before activation. A later backfill cannot use that right.
+Tests cover an uncertain write, a drained upgrade from schema 4 to 5,
+and cancellation before the first read or during either verification.
+
+Schemas 1 and 2 also allowed an earlier attempt to add its job ID to a
+later holder. Check the run, attempt, repository and logical job before
+reuse or backfill in every schema. Reject a missing admission time.
+Do not create a timestamp during the read to prove the write.
 
 Review found two more ways to lose the recorded ID in synthetic legacy
 state. A nonempty array hid a conflicting singleton in schema 1 or when
@@ -191,6 +252,20 @@ the version was absent. A queue rewrite also dropped another caller's ID
 when the first copy lacked it. Check all copies before merging them.
 Tests now reject both conflicts without a write. Legacy singletons and
 matching copies still migrate.
+
+Follow-up tests exposed a second queue problem. In schemas 1 and 2,
+attempt 1 could take the place of attempt 2 with or without a check ID.
+In all five schemas a matching job ID could hide a different repository,
+run or logical job. Check those fields and the attempt before a refresh.
+Reject conflicting legacy copies even when neither has a numeric job ID.
+Tests keep matching copies in order, protect a later attempt during
+cancellation and allow a verified rerun to replace its own earlier entry.
+
+All 83,903 saved state files still read the same, apart from the generated
+update time. No queue had two copies of a holder ID. In 43 schema 1 files,
+one ID was present in both the holder and the queue. Each pair had
+the same attempt. No saved holder lacked its admission time. The conflicting
+cases above come from tests.
 
 ## Decision and checks
 

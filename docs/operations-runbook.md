@@ -942,11 +942,22 @@ status stops queue processing before the reaper writes that prefix.
 
 Acquire can record a numeric Actions job ID only for the sole unfinished
 job on the declared runner. Its status must be `in_progress`. Its check URL
-must match the repository and the current `job.check_run_id`. Leave
-`check-run-id` at its default. With a missing or malformed check ID,
+must match the repository and the current `job.check_run_id`. The
+public actions pass that context to their Node.js steps at the same
+revision. Use the public actions on GitHub.com with a runner that
+supports [`$/` references](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax#runsstepsuses).
+Do not pass a check ID. With a missing or malformed check ID,
 acquire skips the jobs request and its retries. It cannot record a job
 ID or reuse a bound holder or same-attempt queue entry. The reaper can
 still check an ID already in state.
+
+If a lookup fails during an account block, use the incident ID in the
+outputs. Unverified entries remain in state. On opt-in acquisition,
+the action saves the expected holder before it writes an admission or
+adds a missing job ID. Each cleanup read checks the schema, admission time,
+run, attempt, job and runner where recorded. A queued caller cannot remove
+a holder. During an incident a caller can retract its own new admission
+before activation. It cannot retract an older holder.
 
 Never substitute a timestamp window or a similarly named matrix leg.
 Retain the holder or queue entry while the workflow runs if `jobId` is

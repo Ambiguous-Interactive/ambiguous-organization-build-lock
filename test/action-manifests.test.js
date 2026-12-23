@@ -7,15 +7,16 @@ const test = require("node:test");
 const actionsRoot = path.join(__dirname, "..", ".github", "actions");
 const repoRoot = path.join(__dirname, "..");
 const distRoot = path.join(repoRoot, ".github", "dist");
+const acquireActions = ["acquire-build-lock", "acquire-build-lock-with-cleanup"];
 const actionManifests = fs
   .readdirSync(actionsRoot, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
-  .map((entry) => path.join(actionsRoot, entry.name, "action.yml"));
+  .map((entry) => path.join(actionsRoot, entry.name, "action.yml"))
+  .concat(acquireActions.map((action) => path.join(actionsRoot, action, "runner", "action.yml")));
 const acquireInputKeys = [
   "lock-name",
   "holder-id-suffix",
   "runner-id",
-  "check-run-id",
   "github-token",
   "pull-request-number",
   "expected-head-sha",
@@ -177,15 +178,14 @@ function yamlTopLevelBlockText(text, blockName, manifestName) {
 }
 
 /*
- * The runner rejects expressions in descriptions. Allow composite steps,
- * output values and the two acquire actions' exact check-run-id default.
- * The runner evaluates input defaults with the job context.
+ * The runner rejects expressions in descriptions. Allow composite steps
+ * and mapped output values. Keep input defaults literal.
  *
  * A block scalar (`>-`, `|`) holds every deeper line as text. Its lines may
  * start with `#`, so they are never read as comments or keys, and its inline
  * `#` is text, not a comment.
  */
-function manifestExpressionViolations(text, actionName) {
+function manifestExpressionViolations(text) {
   const violations = [];
   let block = null;
   let scalarIndent = null;
@@ -228,10 +228,7 @@ function manifestExpressionViolations(text, actionName) {
     const innermostKey = keys.length > 0 ? keys[keys.length - 1].key : null;
     const allowed =
       (block === "runs" && keys.some((entry) => entry.key === "steps")) ||
-      (block === "outputs" && keys.length === 2 && innermostKey === "value") ||
-      (["acquire-build-lock", "acquire-build-lock-with-cleanup"].includes(actionName) &&
-        block === "inputs" && keys.length === 2 && keys[0].key === "check-run-id" &&
-        innermostKey === "default" && !inScalar && line === "default: ${{ job.check_run_id }}");
+      (block === "outputs" && keys.length === 2 && innermostKey === "value");
     if (!allowed) {
       violations.push(line.trim());
     }
@@ -263,20 +260,9 @@ test("the manifest expression guard reads metadata shapes correctly", () => {
   }
 });
 
-test("only the acquire check-run-id default can read the job context", () => {
+test("an input default cannot provide a caller-controlled check ID", () => {
   const manifest = "inputs:\n  check-run-id:\n    default: ${{ job.check_run_id }}\n";
-  assert.equal(manifestExpressionViolations(manifest, "release-build-lock").length, 1);
-  for (const action of ["acquire-build-lock", "acquire-build-lock-with-cleanup"]) {
-    assert.deepEqual(manifestExpressionViolations(manifest, action), []);
-    for (const forbidden of [
-      manifest.replace("check-run-id", "runner-id"),
-      manifest.replace("default", "description"),
-      manifest.replace("job.check_run_id", "github.token"),
-      manifest.replace("default:", "default: extra")
-    ]) {
-      assert.equal(manifestExpressionViolations(forbidden, action).length, 1);
-    }
-  }
+  assert.equal(manifestExpressionViolations(manifest).length, 1);
 });
 
 test("action manifests interpolate expressions only in approved contexts", () => {
@@ -284,8 +270,7 @@ test("action manifests interpolate expressions only in approved contexts", () =>
   for (const manifest of actionManifests) {
     const manifestName = path.relative(actionsRoot, manifest);
     manifestCount++;
-    const actionName = path.basename(path.dirname(manifest));
-    const violations = manifestExpressionViolations(fs.readFileSync(manifest, "utf8"), actionName);
+    const violations = manifestExpressionViolations(fs.readFileSync(manifest, "utf8"));
     assert.deepEqual(
       violations,
       [],
@@ -304,7 +289,8 @@ test("all JavaScript actions target the supported GitHub Actions runtime", async
       const text = fs.readFileSync(manifest, "utf8");
       const runs = yamlRequiredTopLevelScalarMap(text, "runs", manifestName);
 
-      assert.equal(runs.using, "node24", `${manifestName} must run on the supported GitHub Actions runtime`);
+      const wrapper = acquireActions.some((name) => manifest === path.join(actionsRoot, name, "action.yml"));
+      assert.equal(runs.using, wrapper ? "composite" : "node24", manifestName);
       assert.notEqual(runs.using, "node20", `${manifestName} must not run on the retired GitHub Actions runtime`);
     });
   }
@@ -390,15 +376,31 @@ test("no action runtime reads a hyphenated input under its underscored spelling"
 });
 
 test("opt-in acquire cleanup action has post cleanup while legacy acquire remains explicit-only", () => {
-  const legacy = readActionManifest("acquire-build-lock");
-  const optIn = readActionManifest("acquire-build-lock-with-cleanup");
-  const legacyRuns = yamlRequiredTopLevelScalarMap(legacy, "runs", "acquire-build-lock/action.yml");
-  const optInRuns = yamlRequiredTopLevelScalarMap(optIn, "runs", "acquire-build-lock-with-cleanup/action.yml");
+  const legacy = readActionManifest("acquire-build-lock/runner");
+  const optIn = readActionManifest("acquire-build-lock-with-cleanup/runner");
+  const legacyRuns = yamlRequiredTopLevelScalarMap(legacy, "runs", "acquire-build-lock/runner/action.yml");
+  const optInRuns = yamlRequiredTopLevelScalarMap(optIn, "runs", "acquire-build-lock-with-cleanup/runner/action.yml");
 
-  assert.equal(legacyRuns.main, "../../dist/acquire.js");
+  assert.equal(legacyRuns.main, "../../../dist/acquire.js");
   assert.equal(legacyRuns.post, undefined);
-  assert.equal(optInRuns.main, "../../dist/acquire-with-cleanup.js");
-  assert.equal(optInRuns.post, "../../dist/post-cleanup.js");
+  assert.equal(optInRuns.main, "../../../dist/acquire-with-cleanup.js");
+  assert.equal(optInRuns.post, "../../../dist/post-cleanup.js");
+});
+
+test("each entrypoint selects its own cleanup mode even with a stale environment", () => {
+  for (const [script, expected] of [["acquire.js", "0"], ["acquire-with-cleanup.js", "1"]]) {
+    const probe = `
+      require.cache[require.resolve("./build-lock.js")] = { exports: { run() {
+        process.stdout.write(process.env.BUILD_LOCK_REGISTER_POST_CLEANUP);
+      }}};
+      require("./" + process.argv[1]);
+    `;
+    assert.equal(childProcess.execFileSync(process.execPath, ["-e", probe, script], {
+      cwd: distRoot,
+      encoding: "utf8",
+      env: { ...process.env, BUILD_LOCK_REGISTER_POST_CLEANUP: expected === "1" ? "0" : "1" }
+    }), expected, script);
+  }
 });
 
 test("legacy and opt-in acquire actions expose the same interface", () => {
@@ -418,13 +420,6 @@ test("legacy and opt-in acquire actions expose the same interface", () => {
   assert.deepEqual(optInOutputs, acquireOutputKeys);
   assert.deepEqual(optInInputs, legacyInputs);
   assert.deepEqual(optInOutputs, legacyOutputs);
-  for (const [manifest, name] of [[legacy, legacyName], [optIn, optInName]]) {
-    const inputs = yamlTopLevelBlockText(manifest, "inputs", name);
-    const checkRun = /^  check-run-id:\n((?:    .+\n)+)/m.exec(inputs);
-    assert.ok(checkRun, name);
-    assert.match(checkRun[1], /^    required: false$/m);
-    assert.match(checkRun[1], /^    default: \$\{\{ job\.check_run_id \}\}$/m);
-  }
   assert.equal(
     yamlTopLevelBlockText(optIn, "inputs", optInName),
     yamlTopLevelBlockText(legacy, "inputs", legacyName),
@@ -436,6 +431,32 @@ test("legacy and opt-in acquire actions expose the same interface", () => {
     "acquire variants must keep all output descriptions identical"
   );
 });
+
+for (const name of acquireActions) {
+  test(name + " binds only the current job and forwards the entire original contract", () => {
+    const outer = readActionManifest(name);
+    const inner = readActionManifest(name + "/runner");
+    assert.doesNotMatch(outer + inner, /check-run-id/i);
+    assert.deepEqual(yamlRequiredTopLevelMappingKeys(inner, "inputs", name), acquireInputKeys);
+    assert.deepEqual(yamlRequiredTopLevelMappingKeys(inner, "outputs", name), acquireOutputKeys);
+    assert.equal(yamlTopLevelBlockText(outer, "inputs", name), yamlTopLevelBlockText(inner, "inputs", name));
+    const expected = [
+      "runs:",
+      "  using: composite",
+      "  steps:",
+      "    - id: acquire",
+      "      uses: $/.github/actions/" + name + "/runner",
+      "      env:",
+      "        BUILD_LOCK_JOB_CHECK_RUN_ID: ${{ job.check_run_id }}",
+      "      with:",
+      ...acquireInputKeys.map((key) => "        " + key + ": ${{ inputs." + key + " }}")
+    ];
+    assert.equal(yamlTopLevelBlockText(outer, "runs", name).trimEnd(), expected.join("\n"));
+    const outputs = yamlTopLevelBlockText(inner, "outputs", name)
+      .replace(/^  ([a-z-]+):$/gm, (line, key) => line + "\n    value: ${{ steps.acquire.outputs." + key + " }}");
+    assert.equal(yamlTopLevelBlockText(outer, "outputs", name), outputs);
+  });
+}
 
 test("top-level action errors sanitize workflow-command data", () => {
   const source = fs.readFileSync(path.join(distRoot, "build-lock.js"), "utf8");

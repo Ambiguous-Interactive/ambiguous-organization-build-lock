@@ -458,9 +458,11 @@ every acquired holder ID remains exactly reproducible by fallback cleanup.
 
 Consumers that want an additional cancellation backstop can replace
 `acquire-build-lock` with `acquire-build-lock-with-cleanup`. Keep the explicit
-release step. The post cleanup is best-effort and removes this run's queued
-request; under schema 4 it moves held ownership into quarantine because it
-cannot prove external resource cleanup.
+release step. The post step can remove this job's queued request.
+It needs the same admission time, schema and ownership to remove a holder.
+In schemas 4 and 5 it moves that holder into quarantine because it cannot
+prove external cleanup. During an account block it keeps any holder that
+predates this acquire call.
 
 Keep `runs-on` broad enough for all eligible Unity runners. The lock serializes
 only the licensed section; it should not be replaced with a single-runner label.
@@ -483,8 +485,11 @@ find exactly one unfinished job on the declared runner. That job must
 be in progress and its check run must match the caller's check run.
 A stale list can still show the preceding job on the same runner.
 
-Leave `check-run-id` at its default in both acquire actions. GitHub.com
-provides [`job.check_run_id`](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context)
+Both acquire actions pass the job context to their Node.js step.
+GitHub.com's [self repository reference](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax#runsstepsuses)
+keeps that step on the caller's chosen lock revision. Use the public
+actions only. Never call the inner `runner` directly. Neither public
+action accepts a check ID input. GitHub supplies [`job.check_run_id`](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context)
 for the current job. Acquire compares it with the selected job's
 [`check_run_url`](https://docs.github.com/en/rest/actions/workflow-jobs)
 in the existing attempt list. This check can reject a stale runner
@@ -493,8 +498,8 @@ Only a verified match logs `Verified the Actions job against the current check r
 If the check ID is missing, empty or malformed, acquire skips the jobs
 request. If the ID is valid, acquire checks it against the attempt list.
 Without a match, acquire records no new `jobId` and leaves
-`runner-wait-ms` empty. This also applies on GitHub
-Enterprise Server without that context. Acquire cannot reuse a bound
+`runner-wait-ms` empty. GitHub Enterprise Server does not support
+the `$/` reference. Acquire cannot reuse a bound
 holder or same-attempt queue entry without proving the job ID. The
 reaper keeps unbound entries while the workflow runs. It can still
 verify completion using an exact ID already in state.
