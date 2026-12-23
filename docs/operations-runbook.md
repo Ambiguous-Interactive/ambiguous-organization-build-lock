@@ -546,14 +546,19 @@ suite, read the run's release `peer-timeline` evidence:
 
 - `status=ok` means the bounded replay observed the session with no known gaps.
 - `status=partial` means no session snapshot was observed or the replay
-  had gaps or truncation. For example, clock skew can put the opening
-  outside the selected commits. Missing events do not prove inactivity.
+  had gaps or truncation. Clock skew can put the opening outside
+  the selected commits. Invalid or reversed commit times and missing
+  or repeated commit IDs can also leave gaps. A state time can move
+  backwards during the session even with valid commit times. Check
+  the history before drawing conclusions from missing events.
 - `status=unavailable` means the admission time or history was unreadable.
 - `status=not-applicable` means this release observed no held session.
 
 A `peer-returned` event means a holder left the lock. A reaper can
-also remove a holder. Check the other job's cleanup verdict and step
-times before attributing a license change.
+also remove a holder. A rerun can acquire again with the same holder
+ID. Read events in commit order. Two machines can report different
+times. Check the other job's cleanup verdict and step times before
+attributing a license change.
 
 For a startup failure, also check the optional `priorRunnerCleanup`
 record outside the session events. It identifies an earlier
@@ -565,9 +570,15 @@ Match the job by runner and cleanup record. Compare `recordedAt` and
 and first error.
 
 The action checks the two nearest earlier commits in a five-minute
-clock buffer, if available. It can reuse the release write when the
-commit appears once in the session and the path and Git blob match.
-If that saves a read and the session has no gaps, the action can use
+clock buffer, if available. If the release response confirms the path,
+Git blob and commit, the action reads history from that commit.
+The newest entry must be the release commit. It must appear once.
+A mismatch leaves a partial replay. For lifecycle records, also
+check that the history shows the admission read during cleanup.
+Without a verified write, the action reads the branch. Check for
+updates after release in that case.
+
+If reuse saves a read and the session has no gaps, the action can use
 the saved read to check a third earlier commit. This attempt uses a
 cached credential with no retry. It has at most one second within
 the existing 30-second budget. A failure here leaves earlier cleanup

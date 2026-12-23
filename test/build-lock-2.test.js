@@ -6979,6 +6979,77 @@ test("peer timeline reducer truncates at its event ceiling and reports it", () =
 });
 
 
+const timelineRef = (index) => String(index + 1).padStart(40, "0");
+
+test("peer timeline reports each admission after removal, including reruns with the same holder ID", () => {
+  const start = "2026-06-06T00:00:00.000Z";
+  const first = timelineHolder("peer/repo", "555", "2026-06-06T00:00:02.000Z");
+  const second = { ...timelineHolder("peer/repo", "555", "2026-06-06T00:00:09.000Z"), runAttempt: "2" };
+  const gone = "2026-06-06T00:00:05.000Z";
+  const end = "2026-06-06T00:01:00.000Z";
+  const rows = [
+    timelineSnapshot(start),
+    timelineSnapshot(first.acquiredAt, { holders: [first] }),
+    timelineSnapshot(gone, { reservations: [lifecycleReservation(first, { createdAt: gone })] }),
+    timelineSnapshot(second.acquiredAt, { holders: [second] }),
+    timelineSnapshot("2026-06-06T00:00:12.000Z", { holders: [second] }),
+    timelineSnapshot(end, { reservations: [lifecycleReservation(second, { reservationId: "new", createdAt: end })] })
+  ];
+  const { events, truncated } = peerTimelineEvents(rows, "self", Date.parse(start));
+  assert.equal(truncated, false);
+  assert.deepEqual(events.map(({ kind, time }) => [kind, time]), [
+    ["peer-acquired", first.acquiredAt],
+    ["reservation-created", gone],
+    ["peer-returned", gone],
+    ["peer-acquired", second.acquiredAt],
+    ["reservation-removed", second.acquiredAt],
+    ["reservation-created", end],
+    ["peer-returned", end]
+  ]);
+  assert.ok(events.every((event) => event.holderId === first.holderId && !("runAttempt" in event)));
+});
+
+test("peer timeline marks conflicting clocks partial and keeps observed events", async (t) => {
+  const start = "2026-06-06T00:00:00.000Z";
+  const time = "2026-06-06T00:00:10.000Z";
+  const later = "2026-06-06T00:01:02.000Z";
+  const peer = timelineHolder("peer/repo", "555", later);
+  const created = lifecycleReservation(peer, { createdAt: later });
+  const expires = { ...created, createdAt: time, state: "cooldown", reason: "cleanup-confirmed", availableAt: later };
+  for (const [name, state, status] of [
+    ["acquisition", { holders: [peer] }, "partial"],
+    ["reservation", { reservations: [created] }, "partial"],
+    ["incident", { activeIncident: { incidentId: "i", reportedAt: later } }, "partial"],
+    ["expiry", { reservations: [expires] }, "ok"]
+  ]) {
+    await t.test(name, async () => {
+      const states = [
+        { updatedAt: start, holders: [] },
+        { updatedAt: time, holders: [], ...state },
+        { updatedAt: "2026-06-06T00:01:00.000Z", holders: [] }
+      ];
+      await withMockedFetch((url) => {
+        const endpoint = new URL(url);
+        if (endpoint.pathname.endsWith("/commits")) {
+          return jsonResponse(200, states.map(({ updatedAt }, i) =>
+            ({ sha: timelineRef(i), commit: { author: { date: updatedAt } } })).reverse());
+        }
+        const ref = endpoint.searchParams.get("ref");
+        return base64Content(states.find((_, i) => timelineRef(i) === ref), ref);
+      }, async () => {
+        const result = await collectPeerTimeline(semaphoreConfig(), { holderId: "self" }, start);
+        assert.equal(result.status, status);
+        if (name === "expiry") {
+          assert.equal(result.events[0].availableAt, later);
+        } else {
+          assert.equal(result.events[0].time, later);
+          if (name === "acquisition") assert.equal(result.events[1].kind, "peer-returned");
+        }
+      });
+    });
+  }
+});
+
 test("release publishes a redacted peer timeline for its session window", async () => {
   const self = timelineHolder("owner/repo", "123", "2026-06-06T00:00:00.000Z");
   const peer = timelineHolder("peer/repo", "555", "2026-06-06T00:05:00.000Z");
@@ -6990,10 +7061,10 @@ test("release publishes a redacted peer timeline for its session window", async 
   const preSessionCycler = timelineHolder("ghost/repo", "777", "2026-06-05T23:56:00.000Z");
   const insideBuffer = { ...lifecycleState([self, preSessionCycler]), updatedAt: "2026-06-05T23:57:00.000Z" };
   const snapshotsByRef = {
-    "commit-0": insideBuffer,
-    "commit-1": before,
-    "commit-2": overlapping,
-    "commit-3": afterPeerReturned
+    [timelineRef(0)]: insideBuffer,
+    [timelineRef(1)]: before,
+    [timelineRef(2)]: overlapping,
+    [timelineRef(3)]: afterPeerReturned
   };
   let state = before;
 
@@ -7011,7 +7082,7 @@ test("release publishes a redacted peer timeline for its session window", async 
           if (parsed.pathname === SEMAPHORE_STATE_PATH) {
             if (options.method === "PUT") {
               state = JSON.parse(Buffer.from(JSON.parse(options.body).content, "base64").toString("utf8"));
-              snapshotsByRef["commit-4"] = state;
+              snapshotsByRef[timelineRef(4)] = state;
               return jsonResponse(200, { content: { sha: "state-after-release" } });
             }
             if (parsed.searchParams.has("ref") && parsed.searchParams.get("ref") !== "lock-state") {
@@ -7031,11 +7102,11 @@ test("release publishes a redacted peer timeline for its session window", async 
             // commit-0 is inside the skew buffer: the ghost peer cycled
             // before the session opened and must not be reported either.
             return jsonResponse(200, [
-              { sha: "commit-4", commit: { author: { date: "2026-06-06T00:10:00.000Z" } } },
-              { sha: "commit-3", commit: { author: { date: "2026-06-06T00:09:00.000Z" } } },
-              { sha: "commit-2", commit: { author: { date: "2026-06-06T00:05:30.000Z" } } },
-              { sha: "commit-1", commit: { author: { date: "2026-06-06T00:00:00.000Z" } } },
-              { sha: "commit-0", commit: { author: { date: "2026-06-05T23:57:00.000Z" } } }
+              { sha: timelineRef(4), commit: { author: { date: "2026-06-06T00:10:00.000Z" } } },
+              { sha: timelineRef(3), commit: { author: { date: "2026-06-06T00:09:00.000Z" } } },
+              { sha: timelineRef(2), commit: { author: { date: "2026-06-06T00:05:30.000Z" } } },
+              { sha: timelineRef(1), commit: { author: { date: "2026-06-06T00:00:00.000Z" } } },
+              { sha: timelineRef(0), commit: { author: { date: "2026-06-05T23:57:00.000Z" } } }
             ]);
           }
           return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
@@ -7174,19 +7245,19 @@ test("release marks the peer timeline partial when a history snapshot cannot be 
             }
             if (parsed.searchParams.has("ref") && parsed.searchParams.get("ref") !== "lock-state") {
               const ref = parsed.searchParams.get("ref");
-              if (ref === "commit-2") {
+              if (ref === timelineRef(2)) {
                 return jsonResponse(200, { content: Buffer.from("not json", "utf8").toString("base64"), sha: ref });
               }
-              const snapshot = ref === "commit-1" ? before : afterPeerAcquired;
+              const snapshot = ref === timelineRef(1) ? before : afterPeerAcquired;
               return base64Content(snapshot, ref);
             }
             return base64Content(state, "state-before-read");
           }
           if (parsed.pathname === "/repos/o/r/commits") {
             return jsonResponse(200, [
-              { sha: "commit-3", commit: { author: { date: "2026-06-06T00:09:00.000Z" } } },
-              { sha: "commit-2", commit: { author: { date: "2026-06-06T00:05:30.000Z" } } },
-              { sha: "commit-1", commit: { author: { date: "2026-06-06T00:00:00.000Z" } } }
+              { sha: timelineRef(3), commit: { author: { date: "2026-06-06T00:09:00.000Z" } } },
+              { sha: timelineRef(2), commit: { author: { date: "2026-06-06T00:05:30.000Z" } } },
+              { sha: timelineRef(1), commit: { author: { date: "2026-06-06T00:00:00.000Z" } } }
             ]);
           }
           return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
@@ -7219,13 +7290,15 @@ test("release spends its peer-timeline snapshot budget inside the session window
   const windowOpen = { ...lifecycleState([self]), updatedAt: "2026-06-06T00:00:00.000Z" };
   const overlapping = { ...lifecycleState([self, peer]), updatedAt: "2026-06-06T00:05:30.000Z" };
   const afterPeerReturned = { ...lifecycleState([self]), updatedAt: "2026-06-06T00:09:00.000Z" };
+  const bufferRefs = Array.from({ length: 30 }, (_, index) => timelineRef(10 + index));
   const snapshotByRef = (ref) => {
-    if (ref.startsWith("buffer-")) {
-      return { ...bufferState, updatedAt: `2026-06-05T23:${String(30 + Number(ref.slice(7))).padStart(2, "0")}:00.000Z` };
+    const index = bufferRefs.indexOf(ref);
+    if (index >= 0) {
+      return { ...bufferState, updatedAt: `2026-06-05T23:${String(30 + index).padStart(2, "0")}:00.000Z` };
     }
-    if (ref === "window-1") return windowOpen;
-    if (ref === "window-2") return overlapping;
-    if (ref === "window-3") return afterPeerReturned;
+    if (ref === timelineRef(1)) return windowOpen;
+    if (ref === timelineRef(2)) return overlapping;
+    if (ref === timelineRef(3)) return afterPeerReturned;
     return null;
   };
   const fetched = [];
@@ -7235,7 +7308,7 @@ test("release spends its peer-timeline snapshot budget inside the session window
   const bufferCommits = [];
   for (let index = 0; index < 30; index++) {
     bufferCommits.push({
-      sha: `buffer-${index}`,
+      sha: bufferRefs[index],
       commit: { author: { date: `2026-06-05T23:${String(30 - index).padStart(2, "0")}:00.000Z` } }
     });
   }
@@ -7265,9 +7338,9 @@ test("release spends its peer-timeline snapshot budget inside the session window
           }
           if (parsed.pathname === "/repos/o/r/commits") {
             return jsonResponse(200, [
-              { sha: "window-3", commit: { author: { date: "2026-06-06T00:09:00.000Z" } } },
-              { sha: "window-2", commit: { author: { date: "2026-06-06T00:05:30.000Z" } } },
-              { sha: "window-1", commit: { author: { date: "2026-06-06T00:00:00.000Z" } } },
+              { sha: timelineRef(3), commit: { author: { date: "2026-06-06T00:09:00.000Z" } } },
+              { sha: timelineRef(2), commit: { author: { date: "2026-06-06T00:05:30.000Z" } } },
+              { sha: timelineRef(1), commit: { author: { date: "2026-06-06T00:00:00.000Z" } } },
               ...bufferCommits
             ]);
           }
@@ -7276,9 +7349,9 @@ test("release spends its peer-timeline snapshot budget inside the session window
           await release(semaphoreConfig({ runnerId: self.runnerId, holderIdSuffix: "editmode" }));
           const outputs = readEnvironmentFile(outputFile);
           assert.equal(outputs.released, "true");
-          const bufferFetches = fetched.filter((ref) => ref.startsWith("buffer-"));
+          const bufferFetches = fetched.filter((ref) => bufferRefs.includes(ref));
           assert.equal(bufferFetches.length, 2);
-          assert.deepEqual(bufferFetches, ["buffer-1", "buffer-0"]);
+          assert.deepEqual(bufferFetches, [bufferRefs[1], bufferRefs[0]]);
           const timeline = JSON.parse(outputs["peer-timeline"]);
           assert.equal(timeline.status, "ok");
           assert.deepEqual(
@@ -7373,7 +7446,7 @@ test("the peer timeline reports a gap for a state commit it cannot read", async 
     `{"lock":"wallstop-organization-builds","queue":[]${extra}`;
   const sessionStart = new Date("2026-09-30T10:00:00Z").toISOString();
   const commit = {
-    sha: "state-commit",
+    sha: timelineRef(1),
     commit: { author: { date: "2026-09-30T10:05:00Z" } }
   };
   const cases = [

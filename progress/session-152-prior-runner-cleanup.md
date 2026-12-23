@@ -105,9 +105,9 @@ Compare results with and without a write response.
   within five minutes and expiry by admission.
 - The action matched 5,454 of these, up from 4,804. It gave no wrong
   run, attempt, time or interval. All peer events and statuses matched.
-  Of the 190 unknowns, 180 needed an older commit. Seven had partial
-  history and three had state timestamps that went backwards.
-- Simulated requests fell from 41,219 to 35,787. No session used more.
+  Of the 190 unknowns, 180 needed an older commit. Ten had partial
+  history. Three of those ten had state timestamps that went backwards.
+- Simulated requests fell from 41,219 to 35,785. No session used more.
   This experiment assumes GitHub returns a verifiable write response
   and lists that commit. It does not measure live latency or API savings.
 - Tests first failed on missed history, retries, late responses and
@@ -141,3 +141,78 @@ A further review found that a missing admission time looked like no
 session. Cover the initial read, a conflict and an ambiguous write.
 Keep the release outcome and show unavailable history without a commit
 lookup. All 155 focused tests passed after this fix.
+
+## PR review of incomplete history
+
+An invalid opening date and a readable later commit gave `status=ok`.
+The earlier report was absent, but the status ignored the order check.
+Require valid times and the original order for all selected commits.
+Keep readable observations in a partial replay. A failed optional read
+outside that replay still leaves session coverage unchanged.
+
+Tests also reproduced a branch name in place of a commit ID and a date
+with extra text in an event. Require distinct full commit IDs. Accept
+UTC snapshot times with seconds or milliseconds. Fall back to the
+commit time only when a legacy snapshot omits the time. A separate
+sample of 100 recent GitHub commit records had distinct full IDs
+and UTC times. None of these simulated errors proves a past incident.
+
+In the replay, three sessions had state times that went backwards
+by 75, 75 and 94 milliseconds. Commit times were in order. Two
+new tests reproduced a complete status for this gap. Mark the session
+partial when the state time goes back after the window opens.
+Keep the observed peer events. The rerun matched the same handoffs
+and skipped two optional reads. The counts above include this change.
+
+A timestamp with extra text also reached the admission and four event
+fields. Tests now require UTC times in each field when present. An
+invalid admission needs no history lookup. A malformed event leaves
+a gap. All 83,903 distinct state files in the history through the
+commit above retained the same snapshot fields and values.
+
+## End the window at release
+
+Another runner can write after release and before the first history
+request. For each confirmed release above, simulate a listing that
+also includes the next commit. In 31 cases the next commit was within
+two seconds by author time. It changed the events in 25 replays.
+One empty replay gained activity. This test cannot show when a live
+action sent its request.
+
+Use the verified release commit as the [start of the listing](https://docs.github.com/en/rest/commits/commits#list-commits).
+Require that commit once at the head. Test a missing, displaced or
+duplicate commit. The updated simulation kept all 31 event lists
+and read counts unchanged. Queries to GitHub for those 31 commit IDs
+returned the same 253 rows as local history. No query returned the
+next commit. With no verified response, keep the branch lookup and
+check its end manually before attributing a failure.
+
+## Check event order and repeated jobs
+
+Independent review reproduced an invented peer return. Using author
+dates to group snapshots had moved a peer before its admission.
+Use dates for the read budget. Replay the selected commits in listing
+order, oldest first. Skip an optional earlier read if its author time
+contradicts the next commit. Require state timestamps on schemas 4
+and 5. A verified release must show the admission observed during
+cleanup or report partial coverage.
+
+A holder ID can return on a later attempt. Count each appearance
+after an absence in the selected session snapshots. Of 10,466 peer
+admissions in the replay, 17 reused an ID after removal across 14
+sessions. Each had a new attempt and admission time. The original
+report missed all 17. It showed nine returns without a matching
+admission. The new report included all 10,466 and no unmatched return.
+
+Discarding a snapshot with a later peer time lost 702 historical
+snapshots. Keep the observations and mark the session partial for
+conflicting clocks in its window. Do not infer earlier cleanup from
+a conflict in the buffer. An expiry can lie in the future. All
+83,903 snapshot comparisons passed after this change.
+
+A second review reproduced a hidden peer one millisecond before
+the recorded start. A later snapshot showed the correct admission.
+It could not recover the missing peer. When the release commit is
+verified, report partial coverage if the same admission also appears
+before its own start. Unrelated earlier clock conflicts and optional
+reads keep the session status unchanged.

@@ -56,9 +56,8 @@ const PRIOR_CLEANUP_READ_LIMIT_MS = 1000;
 // unbounded output or summary.
 const PEER_TIMELINE_MAX_EVENTS = 100;
 // The commits listing filters by `since`, which is the acquirer's clock, while
-// commit timestamps come from GitHub's clock. The buffer absorbs that skew so
-// the admission write itself is never missed; the reducer still carries each
-// peer's exact admission time, so the wider window cannot misorder anything.
+// commit timestamps come from GitHub's clock. Allow for skew. A busy
+// buffer can still hide the admission, so check the observed window.
 const PEER_TIMELINE_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const DEFAULT_AUTH_GRACE_MS = 5 * 60 * 1000;
 const DEFAULT_RELEASE_COOLDOWN_SECONDS = 6 * 60;
@@ -2946,9 +2945,13 @@ function peerTimelineSnapshot(commitTime, rawText, sessionStart) {
   }
   const reservations = parsed.reservations === undefined ? [] : parsed.reservations;
   const incident = parsed.activeIncident ?? null;
-  const time = parsed.updatedAt || commitTime;
+  // Only pre-lifecycle history may omit the state timestamp. A commit
+  // rounded to whole seconds can otherwise move admission out of view.
+  const legacyTime = [undefined, 1, 2, 3, "1", "2", "3"].includes(parsed.schemaVersion);
+  const time = legacyTime && parsed.updatedAt === undefined ? commitTime : parsed.updatedAt;
   const identified = (row, field) => typeof row?.[field] === "string" && row[field].trim();
-  if (typeof time !== "string" || !Number.isFinite(Date.parse(time)) ||
+  const observed = timelineTimestamp(time);
+  if (!observed ||
       !Array.isArray(holders) || !holders.every((row) => identified(row, "holderId")) ||
       (parsed.holder !== undefined && parsed.holder !== null && !identified(parsed.holder, "holderId")) ||
       (parsed.holder !== undefined && parsed.holder?.holderId !== holders[0]?.holderId) ||
@@ -2959,12 +2962,24 @@ function peerTimelineSnapshot(commitTime, rawText, sessionStart) {
   // cleanup, but it does not remove an otherwise readable session event.
   const readable = (row, fields) => fields.every((field) =>
     row[field] === undefined || row[field] === null || typeof row[field] === "string" || Number.isSafeInteger(row[field]));
-  const safe = holders.every((row) => readable(row, ["runnerId", "runId", "repository", "acquiredAt"])) &&
-    reservations.every((row) => readable(row, [
-      "holderId", "runnerId", "repository", "state", "reason", "createdAt", "availableAt"
-    ])) && (!incident || readable(incident, ["reason", "reportedAt"]));
-  if (!safe && parseTime(time) >= sessionStart) return null;
+  const optionalTime = (value) => value === undefined || Boolean(timelineTimestamp(value));
+  const safe = holders.every((row) =>
+    readable(row, ["runnerId", "runId", "repository"]) && optionalTime(row.acquiredAt)) &&
+    reservations.every((row) => readable(row, ["holderId", "runnerId", "repository", "state", "reason"]) &&
+      optionalTime(row.createdAt) && optionalTime(row.availableAt)) &&
+    (!incident || (readable(incident, ["reason"]) && optionalTime(incident.reportedAt)));
+  if (!safe && observed >= sessionStart) return null;
   return { time, lifecycle: safe && validLifecycleSnapshot(parsed), holders, reservations, incident };
+}
+
+// The runner that updated the state can have an earlier clock than
+// its peer. Keep the raw event times and mark the coverage uncertain.
+// A cooldown expiry can legitimately follow the snapshot.
+function timelineClockConflict(snapshot) {
+  const time = parseTime(snapshot.time);
+  return snapshot.holders.some((row) => timelineTimestamp(row.acquiredAt) > time) ||
+    snapshot.reservations.some((row) => timelineTimestamp(row.createdAt) > time) ||
+    timelineTimestamp(snapshot.incident?.reportedAt) > time;
 }
 
 function peerTimelineRow(event) {
@@ -2978,9 +2993,9 @@ function peerTimelineRow(event) {
 // a clock-skew buffer, and peer activity that ends inside that buffer never
 // overlapped the session. A peer observed at a reported snapshot is classified
 // by its own state timestamp ("present" when it was admitted at or before the
-// session start, "acquired" afterwards) and reported once. A reported holder
-// or reservation missing from a later reported snapshot is a removal; nothing
-// observed only before the session start becomes a peer event. The caller's own
+// session start, "acquired" afterwards). Report each continuous observation
+// once. A missing holder or reservation ends that observation. A rerun can
+// acquire again with the same holder ID. The caller's own
 // holder and its own release reservation are filtered out first, so a session
 // never reports itself as peer activity.
 function peerTimelineEvents(snapshots, selfHolderId, sessionStartMs) {
@@ -3029,8 +3044,6 @@ function peerTimelineEvents(snapshots, selfHolderId, sessionStartMs) {
 
   let reportedHolders = new Map();
   let reportedReservations = new Map();
-  const emittedHolders = new Set();
-  const emittedReservations = new Set();
   let previousIncidentId = "";
   snapshots.forEach((rawSnapshot) => {
     // Self exclusion happens once, here, for every event kind. The release
@@ -3049,20 +3062,16 @@ function peerTimelineEvents(snapshots, selfHolderId, sessionStartMs) {
     const seenHolders = new Map();
     const seenReservations = new Map();
     for (const holder of snapshot.holders) {
+      if (seenHolders.has(holder.holderId)) continue;
       seenHolders.set(holder.holderId, holder);
-      if (emittedHolders.has(holder.holderId)) {
-        continue;
-      }
-      emittedHolders.add(holder.holderId);
+      if (reportedHolders.has(holder.holderId)) continue;
       const kind = parseTime(holder.acquiredAt) <= start ? "peer-present" : "peer-acquired";
       holderEvent(kind, snapshot, holder);
     }
     for (const reservation of snapshot.reservations) {
+      if (seenReservations.has(reservation.reservationId)) continue;
       seenReservations.set(reservation.reservationId, reservation);
-      if (emittedReservations.has(reservation.reservationId)) {
-        continue;
-      }
-      emittedReservations.add(reservation.reservationId);
+      if (reportedReservations.has(reservation.reservationId)) continue;
       const kind =
         parseTime(reservation.createdAt) <= start ? "reservation-present" : "reservation-created";
       reservationEvent(kind, snapshot, reservation);
@@ -3193,7 +3202,7 @@ function priorRunnerCleanup(snapshots, identity, sessionAcquiredAt, sessionHolde
   let removed = false;
   for (const [index, snapshot] of snapshots.entries()) {
     const time = lockTimestamp(snapshot.time);
-    if (!snapshot.lifecycle || time < previous) return null;
+    if (!snapshot.lifecycle || time < previous || (time < start && timelineClockConflict(snapshot))) return null;
     previous = time;
     const own = snapshot.holders.find((holder) => holder.holderId === identity.holderId);
     if (!own) {
@@ -3229,13 +3238,16 @@ function priorCleanupText(report) {
     `at ${report.recordedAt}, ${report.beforeAdmissionMs} ms before admission. This is a lock timestamp.`;
 }
 
+function timelineCommitId(value) {
+  return typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+}
+
 // GitHub returns a commit ID and a separate Git blob ID. Reuse the
 // submitted bytes only for that exact commit and file. If the local
 // Git object format is unavailable, keep the normal history reads.
-function confirmedReleaseCommit(write, commits, path) {
-  if (!write || typeof write.commit !== "string" || !/^[0-9a-f]{40}$/.test(write.commit) ||
-      write.file?.type !== "file" || write.file.path !== path ||
-      commits.filter((row) => row?.sha === write.commit).length !== 1) return null;
+function confirmedReleaseCommit(write, path) {
+  if (!timelineCommitId(write?.commit) ||
+      write.file?.type !== "file" || write.file.path !== path) return null;
   try {
     const bytes = Buffer.from(write.content, "base64");
     const blob = crypto.createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
@@ -3245,15 +3257,18 @@ function confirmedReleaseCommit(write, commits, path) {
   }
 }
 
-// GitHub commit times can have second precision.
-function timelineCommitTime(commit) {
-  const date = commit?.commit?.author?.date;
+// Accept canonical UTC timestamps with seconds or milliseconds.
+function timelineTimestamp(date) {
   return typeof date === "string" ? lockTimestamp(date.replace(/T(\d\d:\d\d:\d\d)Z$/, "T$1.000Z")) : 0;
+}
+
+function timelineCommitTime(commit) {
+  return timelineTimestamp(commit?.commit?.author?.date);
 }
 
 // Require a unique commit in the requested buffer before spending a saved read.
 function recentCommit(commit, commits, since) {
-  return typeof commit?.sha === "string" && /^[0-9a-f]{40}$/.test(commit.sha) &&
+  return timelineCommitId(commit?.sha) &&
     timelineCommitTime(commit) >= Math.floor(Date.parse(since) / 1000) * 1000 &&
     commits.filter((row) => row?.sha === commit.sha).length === 1;
 }
@@ -3265,8 +3280,8 @@ async function collectPeerTimeline(config, identity, sessionAcquiredAt, sessionH
   if (sessionAcquiredAt === null || sessionAcquiredAt === undefined) {
     return { status: "not-applicable", events: [] };
   }
-  const parsedSessionStart = typeof sessionAcquiredAt === "string" ? Date.parse(sessionAcquiredAt) : NaN;
-  if (!Number.isFinite(parsedSessionStart)) {
+  const parsedSessionStart = timelineTimestamp(sessionAcquiredAt);
+  if (!parsedSessionStart) {
     return { status: "unavailable", reason: "session admission time is not a valid timestamp", events: [] };
   }
   const controller = new AbortController();
@@ -3288,10 +3303,13 @@ async function collectPeerTimeline(config, identity, sessionAcquiredAt, sessionH
       .map((part) => encodeURIComponent(part))
       .join("/");
     const { owner, repo } = config.lockRepo;
+    // Another runner can update the branch between release and this read.
+    // Anchor the session at the verified release commit when available.
+    const releaseCommit = confirmedReleaseCommit(timelineWrite, config.statePath);
     const commits = await api(
       "GET",
       `/repos/${owner}/${repo}/commits?path=${encodedPath}` +
-        `&sha=${encodeURIComponent(config.stateBranch)}` +
+        `&sha=${encodeURIComponent(releaseCommit || config.stateBranch)}` +
         `&since=${encodeURIComponent(since)}&per_page=100`,
       undefined,
       config.token,
@@ -3300,39 +3318,52 @@ async function collectPeerTimeline(config, identity, sessionAcquiredAt, sessionH
     if (!Array.isArray(commits)) {
       return { status: "unavailable", reason: "lock-state commit listing was malformed", events: [] };
     }
-    // Use the oldest in-session commits and the two nearest earlier
-    // commits for context. A busy clock-skew buffer must not displace
-    // any in-session reads. Only in-session drops truncate peer events.
-    const commitTime = (commit) => {
+    if (releaseCommit && (commits[0]?.sha !== releaseCommit ||
+        commits.filter((row) => row?.sha === releaseCommit).length !== 1)) {
+      // A conflicting endpoint cannot establish which events belong to this session.
+      return { status: "partial", windowFrom: sessionAcquiredAt, truncated: true, events: [] };
+    }
+    // Keep the two nearest earlier commits separate so a busy clock-skew
+    // buffer cannot displace in-session reads.
+    const inWindow = [];
+    const earlier = [];
+    for (const [index, commit] of commits.entries()) {
       const date = commit?.commit?.author?.date;
-      return typeof date === "string" ? parseTime(date) : 0;
-    };
-    const inWindow = commits.filter((commit) => commitTime(commit) >= parsedSessionStart);
-    const earlier = commits.filter((commit) => commitTime(commit) < parsedSessionStart);
+      const time = typeof date === "string" ? parseTime(date) : 0;
+      if (time >= parsedSessionStart) inWindow.push(index);
+      else earlier.push(index);
+    }
     const buffer = earlier.slice(0, PEER_TIMELINE_BUFFER_SNAPSHOTS);
     const truncatedBySnapshots = inWindow.length > PEER_TIMELINE_MAX_SNAPSHOTS;
     const truncatedByCommits = commits.length >= 100;
-    const selected = [...buffer.slice().reverse(), ...inWindow.slice(-PEER_TIMELINE_MAX_SNAPSHOTS).reverse()];
-    // Partitioning by author time must not move a later cleanup before
-    // admission. The API lists commits newest first.
-    const ordered = selected.every((row, index) =>
-      timelineCommitTime(row) && row === commits[selected.length - index - 1]);
-    const releaseCommit = confirmedReleaseCommit(timelineWrite, commits, config.statePath);
+    // Author times choose which rows fit the budget. Reverse the API's
+    // newest-first listing by position, even if a bad date crossed admission.
+    const selected = [...buffer, ...inWindow.slice(-PEER_TIMELINE_MAX_SNAPSHOTS)]
+      .sort((a, b) => b - a).map((index) => commits[index]);
+    // Missing or reversed dates and skipped rows inside the selection
+    // leave gaps. Ignore unused buffer rows.
+    const ordered = selected.every((row, index) => {
+      const time = timelineCommitTime(row);
+      return time && row === commits[selected.length - index - 1] &&
+        (!index || time >= timelineCommitTime(selected[index - 1]));
+    });
     const snapshotPath = (commit) =>
       `/repos/${owner}/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(commit.sha)}`;
     const snapshotFrom = (commit, data) => peerTimelineSnapshot(
-      commit.commit?.author?.date || "",
+      commit.commit?.author?.date,
       base64DecodeStateOrNull(data && data.content, `${config.statePath}@${commit.sha}`),
       parsedSessionStart
     );
     const snapshots = [];
+    const seen = new Set();
     let truncatedByBudget = false;
     let gaps = false;
     for (const commit of selected) {
-      if (!commit || !commit.sha) {
+      if (!timelineCommitId(commit?.sha) || seen.has(commit.sha)) {
         gaps = true;
         continue;
       }
+      seen.add(commit.sha);
       if (controller.signal.aborted) {
         truncatedByBudget = true;
         break;
@@ -3355,6 +3386,13 @@ async function collectPeerTimeline(config, identity, sessionAcquiredAt, sessionH
         gaps = true;
         continue;
       }
+      // Runner clocks can disagree even when commit dates are in order.
+      // Keep observations in commit order and mark uncertain session coverage.
+      if (snapshots.length) {
+        const previous = parseTime(snapshots.at(-1).time);
+        if (previous >= parsedSessionStart && parseTime(snapshot.time) < previous) gaps = true;
+      }
+      if (parseTime(snapshot.time) >= parsedSessionStart && timelineClockConflict(snapshot)) gaps = true;
       snapshots.push(snapshot);
     }
     const { events, truncated, reportedSnapshots } = peerTimelineEvents(
@@ -3362,20 +3400,24 @@ async function collectPeerTimeline(config, identity, sessionAcquiredAt, sessionH
       identity.holderId,
       parsedSessionStart
     );
-    // A replay that never reached a snapshot inside the session window cannot
-    // call itself a clean observation of that window.
-    // Clock skew can put the opening snapshot behind the two earlier reads.
-    // Establish coverage from the baseline alone, before any optional read.
-    const unobservedWindow = reportedSnapshots === 0 ||
+    // A verified release needs a matching admission. If that admission
+    // also appears before its start, clock skew may have hidden peers.
+    const admissions = releaseCommit && sessionHolder && snapshots.filter((snapshot) =>
+      snapshot.holders.some((holder) => sameTimelineAdmission(holder, sessionHolder)));
+    const uncertainAdmission = admissions && (!admissions.length ||
+      admissions.some((snapshot) => parseTime(snapshot.time) < parsedSessionStart));
+    // Clock skew can put the opening behind the two earlier reads.
+    const unobservedWindow = reportedSnapshots === 0 || uncertainAdmission ||
       (earlier.length > buffer.length && parseTime(snapshots[0]?.time) > parsedSessionStart);
     const partial =
-      truncated || truncatedBySnapshots || truncatedByCommits || truncatedByBudget || gaps || unobservedWindow;
-    let prior = partial || !ordered ? null : priorRunnerCleanup(snapshots, identity, sessionAcquiredAt, sessionHolder);
+      truncated || truncatedBySnapshots || truncatedByCommits || truncatedByBudget || gaps || !ordered || unobservedWindow;
+    let prior = partial ? null : priorRunnerCleanup(snapshots, identity, sessionAcquiredAt, sessionHolder);
     // Spend at most the saved read, after the peer events are complete.
     // A missing earlier snapshot cannot change their status.
-    const extra = earlier[PEER_TIMELINE_BUFFER_SNAPSHOTS];
-    if (!partial && ordered && !prior && sessionHolder && releaseCommit && inWindow.some((row) => row?.sha === releaseCommit) &&
+    const extra = commits[earlier[PEER_TIMELINE_BUFFER_SNAPSHOTS]];
+    if (!partial && !prior && sessionHolder && releaseCommit && inWindow.includes(0) &&
         extra === commits[selected.length] && recentCommit(extra, commits, since) &&
+        timelineCommitTime(extra) <= timelineCommitTime(selected[0]) &&
         !controller.signal.aborted && Date.now() < deadlineAt) {
       try {
         // The optional read cannot cause retries, redirects or a token refresh.

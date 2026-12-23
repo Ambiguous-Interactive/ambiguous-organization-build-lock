@@ -8,6 +8,7 @@ const {
 } = require("./build-lock-support.js");
 
 const start = "2026-12-06T19:15:37.200Z";
+const malformedTime = "Sun, 06 Dec 2026 19:15:38 GMT (PRIVATE-FIELD\n## heading)";
 const cleanupAt = "2026-12-06T19:15:08.468Z";
 const older = withRunner(semaphoreHolder("other/project", "200", "first"), "runner-a");
 const self = { ...withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-a"), acquiredAt: start };
@@ -21,24 +22,26 @@ const snapshot = (updatedAt, holders, reservations = []) =>
   ({ ...accountHealthState(holders, [], reservations), updatedAt });
 const admission = snapshot(start, [self]);
 
-function history(states, fallback = null, commitDates = []) {
+function history(states, fallback = null, commitDates = [], order = states.map((_, index) => index)) {
+  const refs = states.map((_, index) => String(index + 1).padStart(40, "0"));
   const fetched = [];
   const fetch = (url, request) => {
     const { pathname, searchParams } = new URL(url);
     if (pathname === "/repos/o/r/commits") {
-      return jsonResponse(200, states.map((state, index) => ({
-        sha: String(index), commit: { author: { date: commitDates[index] || state?.updatedAt || cleanupAt } }
+      return jsonResponse(200, order.map((index) => ({
+        sha: refs[index], commit: { author: { date: commitDates[index] || states[index]?.updatedAt || cleanupAt } }
       })).reverse());
     }
     const ref = searchParams.get("ref");
     if (ref && ref !== "lock-state") {
-      fetched.push(ref);
-      return states[ref] ? base64Content(states[ref], ref) : jsonResponse(404);
+      const index = refs.indexOf(ref);
+      fetched.push(String(index));
+      return states[index] ? base64Content(states[index], ref) : jsonResponse(404);
     }
     if (fallback) return fallback(url, request);
     throw new Error("unexpected history read");
   };
-  return { fetched, fetch };
+  return { fetched, fetch, refs };
 }
 
 test("a release shows earlier same-runner cleanup separately from in-session events without extra reads", async () => {
@@ -77,10 +80,52 @@ test("an empty history cannot prove the absence of peer activity", async () => {
   });
 });
 
-test("a held session without an admission time reports unavailable after release", async (t) => {
+test("the timeline never resolves mutable, abbreviated or malformed commit references", async () => {
+  for (const sha of ["lock-state", "0badf00d", "A".repeat(40), "g".repeat(40), "a".repeat(41)]) {
+    let reads = 0;
+    await withMockedFetch((url) => {
+      if (new URL(url).pathname.endsWith("/commits")) {
+        return jsonResponse(200, [{ sha, commit: { author: { date: start } } }]);
+      }
+      reads++;
+      return base64Content(admission, sha);
+    }, async () => {
+      const result = await collectPeerTimeline(releaseConfig, self, start, self);
+      assert.equal(reads, 0, sha);
+      assert.equal(result.status, "partial");
+      assert.equal(result.priorRunnerCleanup, undefined);
+      assert.deepEqual(result.events, []);
+    });
+  }
+});
+
+test("only an absent snapshot timestamp may use the commit date", async (t) => {
+  const seconds = "2026-12-06T19:15:39Z";
+  const millis = "2026-12-06T19:15:39.123Z";
+  for (const [name, updatedAt, expected] of [
+    ["legacy", undefined, start], ["seconds", seconds, seconds], ["milliseconds", millis, millis],
+    ["empty", ""], ["false", false], ["zero", 0], ["null", null], ["array", [millis]],
+    ["calendar rollover", "2026-12-06T24:00:00Z"],
+    ["comment", malformedTime]
+  ]) {
+    await t.test(name, async () => {
+      const { fetch, fetched } = history([{ updatedAt, holders: [{ holderId: "peer" }] }], null, [start]);
+      await withMockedFetch(fetch, async () => {
+        const result = await collectPeerTimeline(releaseConfig, self, start, self);
+        assert.doesNotMatch(JSON.stringify(result), /PRIVATE-FIELD|## heading/);
+        assert.equal(result.status, expected ? "ok" : "partial");
+        assert.deepEqual(result.events.map((event) => event.time), expected ? [expected] : []);
+        assert.equal(result.priorRunnerCleanup, undefined);
+        assert.deepEqual(fetched, ["0"]);
+      });
+    });
+  }
+});
+
+test("a held session without a valid admission time reports unavailable after release", async (t) => {
   for (const [name, acquiredAt, retry] of [
     ["missing", undefined], ["null", null], ["empty", ""], ["array", []],
-    ["unparseable", "not a date"], ["conflict then valid time", "", "conflict"],
+    ["unparseable", "not a date"], ["comment", malformedTime], ["conflict then valid time", "", "conflict"],
     ["accepted write then conflict", null, "ambiguous"]
   ]) {
     await t.test(name, async () => {
@@ -106,7 +151,7 @@ test("a held session without an admission time reports unavailable after release
               return jsonResponse(409, { message: "revision changed" });
             }
             return store.fetch(url, request);
-          }, async () => {
+          }, async (logs) => {
             await release(releaseConfig);
             const outputs = readEnvironmentFile(output);
             assert.equal(outputs.released, "true");
@@ -114,7 +159,9 @@ test("a held session without an admission time reports unavailable after release
             assert.deepEqual(JSON.parse(outputs["peer-timeline"]), {
               status: "unavailable", reason: "session admission time is not a valid timestamp", events: []
             });
-            assert.match(fs.readFileSync(summary, "utf8"), /Status: unavailable .*session admission time/);
+            const text = fs.readFileSync(summary, "utf8");
+            assert.match(text, /Status: unavailable .*session admission time/);
+            assert.doesNotMatch(text + logs.join("\n") + outputs["peer-timeline"], /PRIVATE-FIELD|## heading/);
           })))));
       assert.equal(historyReads, 0);
       assert.equal(writes, retry ? 2 : 1);
@@ -138,6 +185,12 @@ test("unreadable peer rows leave a gap without breaking the release or other obs
     ["runner", snapshot(time, [self, { ...peer, runnerId: bad }])],
     ["reason", snapshot(time, [self], [{ ...cleanup, reason: bad }])],
     ["incident reason", { ...snapshot(time, [self]), activeIncident: { incidentId: "i1", reason: bad } }],
+    ["holder admission", snapshot(time, [self, { ...peer, acquiredAt: malformedTime }])],
+    ["reservation creation", snapshot(time, [self], [{ ...cleanup, createdAt: malformedTime }])],
+    ["reservation expiry", snapshot(time, [self], [{ ...cleanup, availableAt: malformedTime }])],
+    ["incident report", { ...snapshot(time, [self]), activeIncident: { incidentId: "i1", reportedAt: malformedTime } }],
+    ["missing schema 4 time", { ...admission, schemaVersion: 4, updatedAt: undefined }],
+    ["missing schema 5 time", { ...admission, updatedAt: undefined }],
     ["empty object", {}],
     ["timestamp alone", { updatedAt: time }],
     ["invalid holder list", { updatedAt: time, holders: [null] }],
@@ -168,7 +221,8 @@ test("unreadable peer rows leave a gap without breaking the release or other obs
 
 test("historical singleton and array records remain readable without lifecycle metadata", async () => {
   const peer = { holderId: "legacy" };
-  for (const opening of [{ holder: peer }, { schemaVersion: 1, holders: [], holder: peer }, { holders: [peer] }]) {
+  for (const opening of [{ holder: peer }, { schemaVersion: 1, holders: [], holder: peer }, { holders: [peer] },
+    { schemaVersion: 2, holders: [peer] }, { schemaVersion: 3, holders: [peer] }]) {
     const { fetch } = history([opening, { holder: null }, { holders: [] }], null, [start, start, start]);
     await withMockedFetch(fetch, async () => {
       const timeline = await collectPeerTimeline(releaseConfig, self, start);
@@ -178,24 +232,37 @@ test("historical singleton and array records remain readable without lifecycle m
   }
 });
 
-test("timeline headings escape noncanonical admission times and history failures", async () => {
-  const acquiredAt = "Sun, 06 Dec 2026 19:15:37 GMT (\u0060|\n## heading)";
-  for (const failed of [false, true]) {
-    const store = accountHealthFetchStore(snapshot(start, [{ ...self, acquiredAt }]));
-    const { fetch } = history([admission], store.fetch);
-    await withTempFile((summary) => withActionEnv({ ...semaphoreActionEnv, GITHUB_STEP_SUMMARY: summary },
-      () => withMockedFetch((url, request) => {
-        if (failed && new URL(url).pathname.endsWith("/commits")) {
-          return jsonResponse(403, { message: "failure \u0060|\n## heading" });
-        }
-        return fetch(url, request);
-      }, async () => {
-        await release(releaseConfig);
-        const text = fs.readFileSync(summary, "utf8");
-        assert.ok(text.includes(failed ? "failure '\\| ## heading" : "GMT ('\\| ## heading)"));
-        assert.doesNotMatch(text, /\n## heading/);
-      })));
-  }
+test("a bad event time preserves earlier observations without optional legacy timestamps", async () => {
+  const opening = {
+    holders: [{ holderId: "peer" }], reservations: [{ reservationId: "r", state: "quarantine" }],
+    activeIncident: { incidentId: "i" }
+  };
+  const damaged = { holders: [{ holderId: "later", acquiredAt: 0 }] };
+  const seconds = "2026-12-06T19:15:38Z";
+  const { fetch } = history([opening, damaged], null, [seconds, "2026-12-06T19:15:39Z"]);
+  await withMockedFetch(fetch, async () => {
+    const result = await collectPeerTimeline(releaseConfig, self, seconds);
+    assert.equal(result.status, "partial");
+    assert.equal(result.windowFrom, seconds);
+    assert.deepEqual(result.events.map((event) => event.kind), ["peer-present", "reservation-present", "incident-created"]);
+    assert.ok(result.events.every((event) => event.time === seconds));
+  });
+});
+
+test("timeline headings escape history failures", async () => {
+  const store = accountHealthFetchStore(admission);
+  await withTempFile((summary) => withActionEnv({ ...semaphoreActionEnv, GITHUB_STEP_SUMMARY: summary },
+    () => withMockedFetch((url, request) => {
+      if (new URL(url).pathname.endsWith("/commits")) {
+        return jsonResponse(403, { message: "failure \u0060|\n## heading" });
+      }
+      return store.fetch(url, request);
+    }, async () => {
+      await release(releaseConfig);
+      const text = fs.readFileSync(summary, "utf8");
+      assert.ok(text.includes("failure '\\| ## heading"));
+      assert.doesNotMatch(text, /\n## heading/);
+    })));
 });
 
 test("a release with no snapshots reports uncertainty and still returns the lock", async () => {
@@ -333,24 +400,70 @@ test("a prior cooldown needs one uninterrupted observation without overlapping o
   }
 });
 
-test("author time cannot reorder history into evidence of earlier cleanup", async (t) => {
+test("invalid or reordered times leave the selected history partial", async (t) => {
   const before = snapshot(cleanupAt, [], [cleanup]);
   const removed = snapshot("2026-12-06T19:15:43.000Z", []);
   for (const [name, states, dates] of [
     ["reversed admission", [admission, before]],
     ["cleanup after removal", [admission, removed, before]],
+    ["reversed inside the session", [admission, removed], [removed.updatedAt, start]],
+    ["state moved back within the session", [removed, admission], [start, removed.updatedAt]],
+    ["state moved back across admission", [admission, before], [start, removed.updatedAt]],
+    ["invalid opening date", [admission, removed], ["not-a-date", removed.updatedAt]],
+    ["rolled over calendar date", [admission, removed], ["2026-11-31T19:15:37Z", removed.updatedAt]],
     ["invalid author date", [before, admission], ["invalid", start]],
     ["non-scalar author date", [before, admission], [[cleanupAt], start]]
   ]) {
     await t.test(name, async () => {
       await withMockedFetch(history(states, null, dates).fetch, async () => {
         const result = await collectPeerTimeline(releaseConfig, self, start, self);
-        assert.equal(result.status, "ok");
+        assert.equal(result.status, "partial");
+        assert.equal(result.truncated, true);
         assert.deepEqual(result.events, []);
         assert.equal(result.priorRunnerCleanup, undefined);
       });
     });
   }
+});
+
+test("a malformed author date cannot supply a legacy timestamp or hide readable peers", async () => {
+  const peer = withRunner(older, "runner-b");
+  const later = snapshot("2026-12-06T19:15:43.000Z", [self, peer]);
+  // Date.parse accepts a comment after this date. It cannot establish a
+  // snapshot time or become an event field when the state has no timestamp.
+  const date = "Sun, 06 Dec 2026 19:15:38 GMT (PRIVATE-FIELD\n## heading)";
+  const { fetch, fetched } = history([{ holders: [{ holderId: "unknown-time" }] }, later], null, [date]);
+  await withMockedFetch(fetch, async () => {
+    const timeline = await collectPeerTimeline(releaseConfig, self, start, self);
+    assert.deepEqual(timeline.events.map((event) => event.holderId), [peer.holderId]);
+    assert.equal(timeline.status, "partial");
+    assert.equal(timeline.priorRunnerCleanup, undefined);
+    assert.doesNotMatch(JSON.stringify(timeline), /PRIVATE-FIELD|## heading/);
+    assert.deepEqual(fetched, ["0", "1"]);
+  });
+});
+
+test("a damaged opening date cannot turn a release into evidence of inactivity", async () => {
+  const store = accountHealthFetchStore(admission, { maxHolders: 2 });
+  const later = snapshot("2026-12-06T19:15:43.000Z", [self]);
+  const { fetch, fetched } = history([admission, later], store.fetch, ["PRIVATE-FIELD\n## heading"]);
+  await withTempFile((output) => withTempFile((summary) =>
+    withActionEnv({ ...semaphoreActionEnv, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+      () => withMockedFetch(fetch, async (logs) => {
+        await release(releaseConfig);
+        const outputs = readEnvironmentFile(output);
+        assert.equal(outputs.released, "true");
+        assert.equal(outputs["cleanup-result"], "cooldown-started");
+        const timeline = JSON.parse(outputs["peer-timeline"]);
+        assert.equal(timeline.status, "partial");
+        assert.equal(timeline.priorRunnerCleanup, undefined);
+        const text = fs.readFileSync(summary, "utf8");
+        assert.match(text, /Peer activity is unknown/);
+        assert.doesNotMatch(text + logs.join("\n") + outputs["peer-timeline"], /No peer holder|PRIVATE-FIELD|## heading/);
+      }))));
+  assert.deepEqual(fetched, ["0", "1"]);
+  assert.equal(store.writes(), 1);
+  assert.deepEqual(store.state().holders, []);
 });
 
 test("fallback release binds history to the licensed holder across cleanup reads", async (t) => {
@@ -486,8 +599,98 @@ test("prior cleanup evidence requires a recent, exact and unambiguous observatio
   }
 });
 
+const at = (seconds) => new Date(Date.parse(start) + seconds * 1000).toISOString();
+
+function receiptFor(commit, state) {
+  const input = Buffer.from(JSON.stringify(state));
+  const blob = require("node:child_process").execFileSync("git", ["hash-object", "--stdin"], {
+    input, encoding: "utf8"
+  }).trim();
+  return {
+    commit, content: input.toString("base64"),
+    file: { type: "file", path: releaseConfig.statePath, sha: blob }
+  };
+}
+
+test("a partial replay follows the listed commits without inventing a peer return", async (t) => {
+  const peer = { ...withRunner(older, "runner-b"), acquiredAt: at(2) };
+  const joined = snapshot(at(2), [self, peer]);
+  const released = snapshot(at(60), [peer]);
+  for (const [name, dates, order, extra = 0] of [
+    ["invalid middle date", [start, "invalid", at(60)]],
+    ["release date before admission", [start, at(2), at(-1)]],
+    ["duplicate with an invalid date", [start, "invalid", at(60)], [0, 1, 1, 2]],
+    ["oldest 25 session reads and a buffer read", [start, "invalid"], undefined, 26]
+  ]) {
+    await t.test(name, async () => {
+      const later = Array.from({ length: extra }, (_, index) => snapshot(at(index + 3), [self, peer]));
+      const { fetch, fetched, refs } = history([admission, joined, ...later, released], null, dates, order);
+      const receipt = receiptFor(refs.at(-1), released);
+      const result = await withMockedFetch(fetch, () => collectPeerTimeline(releaseConfig, self, start, self, receipt));
+      assert.equal(result.status, "partial");
+      assert.deepEqual(result.events.map((event) => event.kind), ["peer-acquired"]);
+      assert.equal(result.priorRunnerCleanup, undefined);
+      assert.deepEqual(fetched, Array.from({ length: extra ? 26 : 2 }, (_, index) => String(index)));
+    });
+  }
+});
+
+test("a verified release cannot establish coverage without the observed admission", async (t) => {
+  const opening = snapshot(start, [self, withRunner(older, "runner-b")]);
+  const released = snapshot(at(60), []);
+  const rounded = "2026-12-06T19:15:37Z";
+  for (const [name, first, expected = "partial"] of [
+    ["release alone", null],
+    ["schema 4 without state time", { ...opening, schemaVersion: 4, updatedAt: undefined }],
+    ["schema 5 without state time", { ...opening, updatedAt: undefined }],
+    ["another attempt", snapshot(start, [{ ...self, runAttempt: "2" }])],
+    ["before admission only", snapshot(at(-1), [self])],
+    ["matching holder", admission, "ok"]
+  ]) {
+    await t.test(name, async () => {
+      const states = first ? [first, released] : [released];
+      const { fetch, fetched, refs } = history(states, null, first ? [rounded] : []);
+      const receipt = receiptFor(refs.at(-1), released);
+      const result = await withMockedFetch(fetch, () => collectPeerTimeline(releaseConfig, self, start, self, receipt));
+      assert.equal(result.status, expected);
+      assert.equal(result.priorRunnerCleanup, undefined);
+      assert.deepEqual(result.events, []);
+      assert.deepEqual(fetched, first ? ["0"] : []);
+    });
+  }
+});
+
+test("a later observation cannot repair an admission seen before its own start", async (t) => {
+  const peer = withRunner(older, "runner-b");
+  const early = snapshot(at(-0.001), [self, peer]);
+  const held = snapshot(at(13), [self]);
+  const released = snapshot(at(24), []);
+  for (const [name, buffer, status, reads, prior] of [
+    ["slow clock hides the peer", [early], "partial", ["0", "1"]],
+    ["two slow writes displace the opening", [
+      snapshot(at(0.001), [self, peer]), snapshot(at(-0.002), [self]), snapshot(at(-0.001), [self])
+    ], "partial", ["1", "2", "3"]],
+    ["different admission", [snapshot(at(-0.001), [{ ...self, acquiredAt: at(-5) }])], "ok", ["0", "1"]],
+    ["unrelated clock conflict", [snapshot(at(-0.001), [{ ...peer, acquiredAt: start }])], "ok", ["0", "1"]],
+    ["confirmed prior cleanup", [snapshot(cleanupAt, [], [cleanup])], "ok", ["0", "1"], observed],
+    ["optional row does not change coverage", [
+      early, snapshot(at(-0.001), []), snapshot(at(-0.001), [])
+    ], "ok", ["1", "2", "3", "0"]]
+  ]) {
+    await t.test(name, async () => {
+      const dates = buffer.map(() => "2026-12-06T19:15:37Z");
+      const { fetch, fetched, refs } = history([...buffer, held, released], null, dates);
+      const receipt = receiptFor(refs.at(-1), released);
+      const result = await withMockedFetch(fetch, () => collectPeerTimeline(releaseConfig, self, start, self, receipt));
+      assert.equal(result.status, status);
+      assert.deepEqual(result.events, []);
+      assert.deepEqual(result.priorRunnerCleanup, prior);
+      assert.deepEqual(fetched, reads);
+    });
+  }
+});
+
 test("a dropped opening leaves a partial window with or without an exact release receipt", async () => {
-  const at = (seconds) => new Date(Date.parse(start) + seconds * 1000).toISOString();
   const states = [
     snapshot(start, [self, withRunner(older, "runner-b")]),
     snapshot(at(1), [self]), snapshot(at(2), [self]), snapshot(at(60), [])
@@ -495,14 +698,7 @@ test("a dropped opening leaves a partial window with or without an exact release
   const commits = [-3, -2, -1, 57].map((seconds, index) => ({
     sha: String(index + 1).repeat(40), commit: { author: { date: at(seconds) } }
   }));
-  const input = Buffer.from(JSON.stringify(states[3]));
-  const blob = require("node:child_process").execFileSync("git", ["hash-object", "--stdin"], {
-    input, encoding: "utf8"
-  }).trim();
-  const receipt = {
-    commit: commits[3].sha, content: input.toString("base64"),
-    file: { type: "file", path: releaseConfig.statePath, sha: blob }
-  };
+  const receipt = receiptFor(commits[3].sha, states[3]);
   for (const write of [receipt, undefined]) {
     const reads = [];
     await withMockedFetch((url) => {
@@ -536,11 +732,15 @@ test("a verified release write saves a read for earlier cleanup without changing
   const reused = [near, latest, opening];
   for (const [name, change, reads, expected] of [
     ["use the successful write", {}, [...reused, earlier], observed],
+    ["another runner updates the lock after release", { later: true }, [...reused, earlier], observed],
+    ["history starts after the verified release", { drift: true, gap: true }, []],
     ["measure UTF-8 bytes in the write", { unicode: true }, [...reused, earlier], observed],
     ["third commit has no time", { missingTime: true }, reused],
     ["third commit has duplicate identity", { repeatedEarlier: true }, reused],
     ["earlier commit is outside the buffer", { tooOld: true }, reused],
     ["third commit has malformed time", { malformedTime: true }, reused],
+    ["third date newer than the buffer", { extraTime: "2026-12-06T19:15:13.000Z" }, reused],
+    ["equal second counts as ordered", { extraTime: second.updatedAt }, [...reused, earlier], observed],
     ["predecessor is already visible", { visible: true }, reused, observed],
     ["the third read fails", { failed: true }, [...reused, earlier]],
     ["one attempt on overload", { error: 503 }, [...reused, earlier]],
@@ -554,8 +754,12 @@ test("a verified release write saves a read for earlier cleanup without changing
     ["receipt has invalid commit", { malformed: true }, baseline],
     ["receipt names another path", { path: "other.json" }, baseline],
     ["receipt names a directory", { type: "dir" }, baseline],
-    ["new commit is not in the list", { other: true }, baseline],
-    ["duplicate release history", { repeated: true }, [...baseline, commit]]
+    ["new commit is not in the list", { other: true, gap: true }, []],
+    ["duplicate release history", { repeated: true, gap: true }, []],
+    ["duplicate across the admission boundary", { repeatedOpening: true, gap: true }, [near, opening]],
+    ["missing opening time", { missingOpeningTime: true, gap: true }, [latest, opening]],
+    ["missing opening reference", { missingRef: true, gap: true }, [near, latest]],
+    ["non-string opening reference", { malformedRef: true, gap: true }, [near, latest]]
   ]) {
     await t.test(name, async (t) => {
       const deadline = new AbortController();
@@ -570,6 +774,7 @@ test("a verified release write saves a read for earlier cleanup without changing
         [earlier, third], [near, change.visible ? third : second], [latest, first], [opening, open]
       ]);
       const fetched = [];
+      let historyRef;
       let renewed = 0;
       const token = {
         renewable: true,
@@ -596,11 +801,21 @@ test("a verified release write saves a read for earlier cleanup without changing
           });
         }
         if (pathname === "/repos/o/r/commits") {
+          historyRef = searchParams.get("sha");
+          if (change.drift || (change.later && historyRef === releaseConfig.stateBranch)) {
+            const time = new Date(Date.parse(states.get(commit).updatedAt) + 1000).toISOString();
+            states.set("f".repeat(40), snapshot(time, [{ ...withRunner(older, "runner-b"), acquiredAt: time }]));
+          }
           const rows = [...states].reverse().map(([sha, row]) => ({ sha, commit: { author: { date: row.updatedAt } } }));
           if (change.repeated) rows.unshift(rows[0]);
+          if (change.repeatedOpening) rows[2].sha = opening;
+          if (change.missingOpeningTime) delete rows[1].commit.author.date;
+          if (change.missingRef) delete rows[1].sha;
+          if (change.malformedRef) rows[1].sha = [opening];
           if (change.repeatedEarlier) rows.push(rows.at(-1));
           if (change.missingTime) delete rows.at(-1).commit.author.date;
           if (change.malformedTime) rows.at(-1).commit.author.date = [cleanupAt];
+          if (change.extraTime) rows.at(-1).commit.author.date = change.extraTime;
           if (change.tooOld) rows.at(-1).commit.author.date = "2026-12-06T18:00:00Z";
           return jsonResponse(200, rows);
         }
@@ -625,9 +840,11 @@ test("a verified release write saves a read for earlier cleanup without changing
           assert.equal(outputs.released, "true");
           assert.equal(outputs["cleanup-result"], "cooldown-started");
           const timeline = JSON.parse(outputs["peer-timeline"]);
-          assert.equal(timeline.status, change.partial ? "partial" : "ok");
+          assert.equal(timeline.status, change.partial || change.gap ? "partial" : "ok");
           assert.deepEqual(timeline.events, []);
           assert.deepEqual(fetched, reads);
+          const unverified = change.absent || change.blob || change.path || change.type || change.malformed;
+          assert.equal(historyRef, unverified ? releaseConfig.stateBranch : change.other ? "9".repeat(40) : commit);
           assert.equal(renewed, 0);
           assert.deepEqual(extraCalls, reads.includes(earlier) ? [[true, "error"]] : []);
           if (change.late) assert.deepEqual(AbortSignal.timeout.mock.calls.at(-1).arguments, [1000]);

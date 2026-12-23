@@ -89,7 +89,8 @@
   licensed admission across retries, even when a fallback job releases.
   Lock times alone cannot establish a license revocation cause.
   Keep history reads within the original time and request limits.
-  Reuse submitted state only at its confirmed commit and file blob.
+  Read from the confirmed release commit to exclude later activity.
+  Reuse submitted state only at that commit and matching file blob.
   See `test/build-lock-cleanup-context.test.js`.
 
 Use the current action tests and operational runbook for detailed schema and

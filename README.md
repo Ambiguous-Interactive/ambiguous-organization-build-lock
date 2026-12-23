@@ -410,7 +410,8 @@ It lists observed holders, reservations and global incidents.
 cleanup evidence separately. If release observed no held session, it
 reports `not-applicable`. An unreadable admission time or history
 reports `unavailable`.
-An empty or incomplete replay reports `partial`.
+An empty or incomplete replay reports `partial`. Check the commit
+order and times before interpreting events from an incomplete replay.
 
 The optional `priorRunnerCleanup` object describes an earlier confirmed
 cleanup report on the same physical runner. It is separate from `events`.
@@ -421,8 +422,9 @@ These times cannot prove when Unity changed a seat. Missing evidence
 means unknown.
 
 The action keeps the same read limit. When GitHub confirms the exact
-release commit and file, the action can reuse the written state.
-It can then check one more earlier commit for cleanup evidence.
+release commit and file, the action reads history from that commit.
+It reuses the written state and can check one more earlier commit.
+Otherwise, check the branch history for updates after release.
 It publishes no logs. This diagnostic never changes the release outcome.
 
 Explicit release checks the exact logical `holderId`. In schema 3, a
