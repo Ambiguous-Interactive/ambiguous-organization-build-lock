@@ -68,9 +68,12 @@ test("release authorization stays a reviewed human merge decision", () => {
   assert.doesNotMatch(script, /while IFS= read -r tag/);
   assert.match(script, /Could not list published releases for authorization discovery\./);
   assert.match(script, /refusing to claim the newest published release is authorized/);
-  assert.match(script, /Every published release is already authorized\./);
-  assert.match(script, /git fetch --force origin "refs\/tags\/v\$\{RELEASE_VERSION\}:/);
-  assert.match(script, /git rev-parse "v\$\{RELEASE_VERSION\}\^\{commit\}"/);
+  assert.doesNotMatch(script, /Every published release is already authorized\./);
+  assert.match(workflowText, /^\s*fetch-depth: 0$/m);
+  assert.match(script, /git fetch --no-prune --force origin "refs\/tags\/v\$\{RELEASE_VERSION\}:/);
+  assert.match(script, /git rev-parse --verify "refs\/tags\/v\$\{RELEASE_VERSION\}\^\{commit\}"/);
+  assert.match(script, /RELEASE_VERSION="\$\{newest_tag#v\}"/);
+  assert.doesNotMatch(script, /git rev-parse (?:--verify )?"v/);
   assert.match(script, /\^\[a-f0-9\]\{40\}\$/m);
   assert.match(script, /approvedLockShas/);
   assert.match(script, /approvedReturnShas/);
@@ -92,7 +95,7 @@ test("release authorization stays a reviewed human merge decision", () => {
   const rawTokenUse = script.match(/^\s*(?:(?!GH_TOKEN).)*token/gim) || [];
   assert.deepEqual(rawTokenUse, []);
   const checkoutLine = script.match(/git checkout -B "\$\{branch\}".*/)[0];
-  const mutationLine = script.indexOf("Release SHA is not a full lowercase commit SHA.");
+  const mutationLine = script.indexOf('release_record "${previous_sha}"');
   assert.notEqual(mutationLine, -1);
   assert.ok(script.indexOf(checkoutLine) < mutationLine, "branch checkout must precede policy mutation");
 });

@@ -73,7 +73,7 @@ test("release authorization discovery never re-offers a superseded release", (t)
   const result = harness.run();
 
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Every published release is already authorized\./);
+  assert.match(result.stdout, /Release 1\.14\.0 \([a-f0-9]{40}\) is already authorized\./);
   assert.doesNotMatch(fs.readFileSync(harness.events, "utf8"), /gh pr create/);
   assert.doesNotMatch(fs.readFileSync(harness.events, "utf8"), /gh workflow run/);
   assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.12.1"), "");
@@ -87,6 +87,12 @@ test("release authorization offers only the newest unauthorized release", (t) =>
     authorizedTags: ["v1.14.0"]
   });
 
+  // Only stable tags count. A different ref must not mask a release tag.
+  gitRun(harness.work, "tag", "v1.14.1-rc.1", harness.shasByTag.get("v1.14.0"));
+  // Neither a lower alias nor a tag on an unrelated commit changes the target.
+  gitRun(harness.work, "tag", "v1.13.5", harness.shasByTag.get("v1.15.0"));
+  gitRun(harness.work, "tag", "v1.099.0", harness.shasByTag.get("v1.12.1"));
+  gitRun(harness.work, "update-ref", "refs/v1.15.0", harness.shasByTag.get("v1.12.1"));
   const result = harness.run();
 
   assert.equal(result.status, 0, result.stderr);
@@ -102,7 +108,185 @@ test("release authorization offers only the newest unauthorized release", (t) =>
   const pushedPolicy = JSON.parse(pushed);
   assert.ok(pushedPolicy.approvedLockShas.includes(releaseSha));
   assert.ok(pushedPolicy.approvedReturnShas.includes(releaseSha));
+  assert.deepEqual(pushedPolicy.approvedDarwinReturnShas, []);
+  const offer = "refs/remotes/origin/release-authorization/v1.15.0";
+  assert.deepEqual(gitRun(harness.work, "diff", "--name-only", "origin/main", offer).split("\n"), [
+    "docs/operations-facts.json", "unity-enrollment-policy.json"
+  ]);
+  assert.deepEqual(JSON.parse(gitRun(harness.work, "show", offer + ":docs/operations-facts.json")), {
+    publishedRelease: { tag: "v1.15.0", commit: releaseSha },
+    stateSchema: 5
+  });
+  assert.equal(JSON.parse(gitRun(harness.work, "show", "origin/main:docs/operations-facts.json"))
+    .publishedRelease.tag, "v1.14.0");
 });
+
+test("an untagged lock exception after the current approval stays outside the release decision", (t) => {
+  const harness = releaseAuthorizationHarness(t, {
+    publishedReleases: defaultPublishedReleases(),
+    authorizedTags: ["v1.14.0"],
+    extraUntaggedLock: true
+  });
+
+  const result = harness.run("1.15.0");
+
+  assert.equal(result.status, 0, result.stderr);
+  const offer = "origin/release-authorization/v1.15.0";
+  const approved = JSON.parse(gitRun(harness.work, "show", offer + ":unity-enrollment-policy.json"));
+  assert.deepEqual(approved.approvedLockShas, [
+    harness.shasByTag.get("v1.14.0"),
+    gitRun(harness.work, "rev-parse", "origin/main^"),
+    harness.shasByTag.get("v1.15.0")
+  ]);
+  assert.deepEqual(approved.approvedReturnShas, [
+    harness.shasByTag.get("v1.14.0"), harness.shasByTag.get("v1.15.0")
+  ]);
+});
+
+test("a newer stable tag on an earlier approved SHA prevents a downgrade", (t) => {
+  const harness = releaseAuthorizationHarness(t, {
+    publishedReleases: defaultPublishedReleases(),
+    authorizedTags: ["v1.12.1", "v1.14.0"]
+  });
+  gitRun(harness.work, "-c", "user.name=seed", "-c", "user.email=seed@example.com",
+    "tag", "-a", "v1.16.0", "-m", "newer approval", harness.shasByTag.get("v1.12.1"));
+
+  const result = harness.run();
+
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(result.stderr, /operations-facts\.json/);
+  assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
+  assert.doesNotMatch(fs.readFileSync(harness.events, "utf8"), /gh pr create|gh workflow run/);
+});
+
+for (const version of ["", "1.15.0"]) {
+  for (const [alias, target] of [
+    ["v1.16.0", "v1.15.0"],
+    ["v1.016.0", "v1.12.1"],
+    ["v1.015.0", "v1.15.0"]
+  ]) {
+    test(`${version || "discovery"} rejects alias ${alias} on ${target} before offering a repin`, (t) => {
+      const harness = releaseAuthorizationHarness(t, {
+        publishedReleases: defaultPublishedReleases(),
+        authorizedTags: ["v1.12.1", "v1.14.0"]
+      });
+      gitRun(harness.work, "-c", "user.name=seed", "-c", "user.email=seed@example.com",
+        "tag", "-a", alias, "-m", "second name", harness.shasByTag.get(target));
+      gitRun(harness.work, "push", "origin", "refs/tags/" + alias);
+
+      const result = harness.run(version);
+
+      assert.notEqual(result.status, 0, result.stdout);
+      assert.match(result.stderr, /operations-facts\.json/);
+      assert.doesNotMatch(fs.readFileSync(harness.events, "utf8"), /gh pr create|gh workflow run/);
+      assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
+    });
+  }
+}
+
+for (const version of ["", "1.15.0"]) {
+  test(`${version || "discovery"} refuses a locally cached release tag removed upstream`, (t) => {
+    const harness = releaseAuthorizationHarness(t, {
+      publishedReleases: defaultPublishedReleases(),
+      authorizedTags: ["v1.12.1", "v1.14.0"]
+    });
+    gitRun(harness.remotePath, "tag", "-d", "v1.14.0");
+
+    const result = harness.run(version);
+
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /recorded release tag/);
+    assert.doesNotMatch(fs.readFileSync(harness.events, "utf8"), /gh pr create|gh workflow run/);
+    assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
+    assert.equal(gitRun(harness.work, "rev-parse", "refs/tags/v1.14.0"), harness.shasByTag.get("v1.14.0"));
+  });
+}
+
+test("the tag inventory preserves local tags even with automatic pruning configured", (t) => {
+  const harness = releaseAuthorizationHarness(t, {
+    publishedReleases: defaultPublishedReleases(),
+    authorizedTags: ["v1.14.0"]
+  });
+  gitRun(harness.work, "config", "fetch.prune", "true");
+  gitRun(harness.work, "config", "fetch.pruneTags", "true");
+  gitRun(harness.work, "tag", "v-local", harness.shasByTag.get("v1.12.1"));
+
+  const result = harness.run();
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(gitRun(harness.work, "rev-parse", "refs/tags/v-local"), harness.shasByTag.get("v1.12.1"));
+});
+
+test("the tag inventory includes aliases created on the remote after checkout", (t) => {
+  const harness = releaseAuthorizationHarness(t, {
+    publishedReleases: defaultPublishedReleases(),
+    authorizedTags: ["v1.12.1", "v1.14.0"]
+  });
+  gitRun(harness.work, "config", "remote.origin.tagOpt", "--no-tags");
+  gitRun(harness.remotePath, "tag", "v1.17.0", harness.shasByTag.get("v1.15.0"));
+
+  const result = harness.run();
+
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(result.stderr, /operations-facts\.json/);
+  assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
+});
+
+test("discovered versions must obey the same stable format as explicit versions", (t) => {
+  const harness = releaseAuthorizationHarness(t, {
+    publishedReleases: [{ tag_name: "v1.015.0", draft: false, prerelease: false }],
+    authorizedTags: ["v1.14.0"]
+  });
+  gitRun(harness.work, "tag", "v1.015.0", harness.shasByTag.get("v1.15.0"));
+  gitRun(harness.work, "push", "origin", "refs/tags/v1.015.0");
+  for (const version of ["", "1.015.0"]) {
+    const result = harness.run(version);
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /Expected a stable release version/);
+  }
+  assert.doesNotMatch(fs.readFileSync(harness.events, "utf8"), /gh pr create|gh workflow run/);
+  assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.015.0"), "");
+});
+
+for (const version of ["", "1.14.0"]) {
+  for (const missing of ["current facts", "return approval"]) {
+    test(`${version || "discovery"} cannot report authorization without ${missing}`, (t) => {
+      const harness = releaseAuthorizationHarness(t, {
+        publishedReleases: [{ tag_name: "v1.14.0", draft: false, prerelease: false }],
+        authorizedTags: ["v1.12.1", "v1.14.0"],
+        releaseFactsError: missing === "current facts" ? "tag" : null,
+        omitReturnApproval: missing === "return approval"
+      });
+
+      const result = harness.run(version);
+
+      assert.notEqual(result.status, 0, result.stdout);
+      assert.match(result.stderr, missing === "current facts" ? /operations-facts\.json/ : /approvedReturnShas/);
+      assert.doesNotMatch(result.stdout, /already authorized/);
+      assert.doesNotMatch(fs.readFileSync(harness.events, "utf8"), /gh pr create|gh workflow run/);
+      assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.14.0"), "");
+    });
+  }
+}
+
+for (const problem of ["sha", "tag", "missing", "bytes", "downgrade"]) {
+  test(`release authorization refuses a bad release record or downgrade (${problem})`, (t) => {
+    const harness = releaseAuthorizationHarness(t, {
+      publishedReleases: problem === "downgrade"
+        ? [{ tag_name: "v1.12.1", draft: false, prerelease: false }]
+        : defaultPublishedReleases(),
+      authorizedTags: ["v1.14.0"],
+      releaseFactsError: problem
+    });
+    const result = harness.run();
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /operations-facts\.json/);
+    assert.doesNotMatch(fs.readFileSync(harness.events, "utf8"), /gh pr create|gh workflow run/);
+    for (const tag of ["v1.12.1", "v1.15.0"]) {
+      assert.equal(authorizationBranchOnRemote(harness, "release-authorization/" + tag), "");
+    }
+  });
+}
 
 
 test("release authorization fails closed when the newest release tag cannot be examined", (t) => {
@@ -115,7 +299,7 @@ test("release authorization fails closed when the newest release tag cannot be e
   const result = harness.run();
 
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /refusing to claim the newest published release is authorized/);
+  assert.match(result.stderr, /Could not verify the published and recorded release tags on origin\. Authorization is unconfirmed\./);
   assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
 });
 

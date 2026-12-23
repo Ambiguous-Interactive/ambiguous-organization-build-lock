@@ -833,7 +833,10 @@ function releaseAuthorizationHarness(t, {
   prCreateStatus = "0",
   unreadablePolicy = false,
   unreadablePolicyOnMainOnly = false,
-  escapedSurrogatePolicy = false
+  escapedSurrogatePolicy = false,
+  releaseFactsError = null,
+  extraUntaggedLock = false,
+  omitReturnApproval = false
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "release-authorization-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -858,10 +861,28 @@ function releaseAuthorizationHarness(t, {
     shasByTag.set(version, gitRun(seed, "rev-parse", `${version}^{commit}`));
   }
   const authorizedShas = authorizedTags.map((tag) => shasByTag.get(tag));
+  const lockShas = [...authorizedShas];
+  if (extraUntaggedLock) {
+    gitRun(seed, "commit", "--allow-empty", "-m", "lock exception");
+    lockShas.push(gitRun(seed, "rev-parse", "HEAD"));
+  }
+  const facts = {
+    publishedRelease: {
+      tag: releaseFactsError === "tag" ? "v1.12.1" : authorizedTags.at(-1),
+      commit: releaseFactsError === "sha" ? shasByTag.get("v1.12.1") : authorizedShas.at(-1)
+    },
+    stateSchema: 5
+  };
+  if (releaseFactsError !== "missing") {
+    fs.mkdirSync(path.join(seed, "docs"));
+    const bytes = Buffer.from(JSON.stringify(facts, null, 2) + "\n");
+    if (releaseFactsError === "bytes") bytes[bytes.indexOf("stateSchema")] = 0x89;
+    fs.writeFileSync(path.join(seed, "docs/operations-facts.json"), bytes);
+  }
   const policy = {
     schemaVersion: 1,
-    approvedLockShas: authorizedShas,
-    approvedReturnShas: authorizedShas,
+    approvedLockShas: lockShas,
+    approvedReturnShas: omitReturnApproval ? authorizedShas.slice(0, -1) : authorizedShas,
     approvedDarwinReturnShas: [],
     repositories: [],
     exceptions: []
@@ -963,14 +984,14 @@ function releaseAuthorizationHarness(t, {
     work,
     events,
     shasByTag,
-    run: () => childProcess.spawnSync("bash", [authorizationScriptPath], {
+    run: (version = "") => childProcess.spawnSync("bash", [authorizationScriptPath], {
       cwd: work,
       encoding: "utf8",
       env: {
         ...process.env,
         PATH: `${shims}:${process.env.PATH}`,
         GITHUB_REPOSITORY: "Ambiguous-Interactive/ambiguous-organization-build-lock",
-        RELEASE_VERSION: "",
+        RELEASE_VERSION: version,
         GH_TOKEN: "test-github-token",
         RELEASE_AUTHORIZATION: "test-release-token",
         TEST_EVENTS: events,

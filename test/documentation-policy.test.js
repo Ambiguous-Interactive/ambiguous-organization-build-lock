@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
@@ -128,14 +129,23 @@ test("steady-state runbook reports the registered release and consumer inventory
     "Ambiguous-Interactive/unity-helpers"
   ];
 
-  assert.match(facts.publishedRelease.tag, /^v\d+\.\d+\.\d+$/);
+  assert.match(facts.publishedRelease.tag, /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
   assert.match(facts.publishedRelease.commit, /^[a-f0-9]{40}$/);
-  assert.match(
-    operations,
-    new RegExp(
-      `- Latest authorized release for lock and standard return actions: \`${facts.publishedRelease.tag}\`\\s+at \`${facts.publishedRelease.commit}\`. Darwin return approval is\\s+listed separately in \`unity-enrollment-policy.json\`.`
-    )
-  );
+  assert.ok(enrollmentPolicy.approvedLockShas.includes(facts.publishedRelease.commit));
+  assert.ok(enrollmentPolicy.approvedReturnShas.includes(facts.publishedRelease.commit));
+  // A shallow CI checkout can omit release tags. The release workflow
+  // requires a full checkout and checks these facts again before writing.
+  const git = (...args) => execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
+  if (fs.existsSync(path.join(repoRoot, ".git")) && git("rev-parse", "--is-shallow-repository") === "false") {
+    const tags = git("tag", "--list", "--sort=-version:refname", "v*").split("\n");
+    const latest = tags.find((tag) => /^v\d+\.\d+\.\d+$/.test(tag) &&
+      enrollmentPolicy.approvedLockShas.includes(git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`)));
+    assert.equal(facts.publishedRelease.tag, latest);
+    assert.equal(facts.publishedRelease.commit, git("rev-parse", "--verify", `refs/tags/${latest}^{commit}`));
+  }
+  assert.match(operations, /\[`publishedRelease`\]\(operations-facts\.json\)/);
+  assert.match(operations, /Review Darwin return approval separately/);
+  assert.doesNotMatch(operations, /Latest authorized release[^\n]*`v\d/);
   assert.deepEqual(listedBaseline.sort(), requiredBaseline.sort());
   const registered = new Set(enrollmentPolicy.repositories.map((entry) => entry.repository));
   for (const repository of requiredBaseline) {
@@ -143,7 +153,6 @@ test("steady-state runbook reports the registered release and consumer inventory
   }
   assert.match(operations, /`unity-enrollment-policy\.json` is the authoritative reviewed/);
   assert.equal(enrollmentPolicy.repositories.find((entry) => entry.repository.endsWith("/unity-builder")).fork, true);
-  assert.ok(enrollmentPolicy.approvedLockShas.includes(facts.publishedRelease.commit));
   assert.ok(Array.isArray(enrollmentPolicy.approvedReturnShas));
   assert.ok(enrollmentPolicy.approvedReturnShas.every(
     (sha) => enrollmentPolicy.approvedLockShas.includes(sha)

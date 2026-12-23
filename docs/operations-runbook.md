@@ -21,9 +21,9 @@ The committed sources of truth are
 - Runner serialization: `enabled`
 - Resource lifecycle: `enabled`
 - Confirmed-cleanup cooldown: `1` second
-- Latest authorized release for lock and standard return actions: `v1.15.0`
-  at `03518ac5ac2a4a223243c593cc9b453688c92b99`. Darwin return approval is
-  listed separately in `unity-enrollment-policy.json`.
+- See [`publishedRelease`](operations-facts.json) for the latest release
+  authorized for lock and standard return actions. Pin its full commit SHA.
+  Review Darwin return approval separately in `unity-enrollment-policy.json`.
 
 The one-second cooldown remains the live value. Issue #60 tracks literal zero,
 but the concurrent shared-entitlement return collision in issue #83 must be
@@ -148,6 +148,19 @@ aggregate coverage instead of pretending to perform a second paid Unity
 lifecycle.
 
 ## Consumer repin automation
+
+Each release authorization PR must update `publishedRelease` and the two
+standard allowlists together. Verify both tags on the remote. The new tag
+must resolve to the proposed commit. Check the previous record against
+the highest stable version tag on an approved lock commit. That commit
+must also have standard return approval. The list order does not establish
+the version. Untagged exceptions do not select a release.
+
+Check which tag consumers would select after approval. A second, higher
+tag on the same commit would change the result. Reject numeric versions
+with leading zeros on any approved or proposed commit. Stop if the facts
+or tags disagree. Merging the PR authorizes the new pins. Publishing a tag
+alone grants no approval.
 
 The scheduled `Repin consumer lock references` workflow removes the manual
 repin step from consumer adoption. On each run it resolves the repin target

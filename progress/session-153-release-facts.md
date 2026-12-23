@@ -1,0 +1,50 @@
+# Session 153 — Keep the release record current
+
+23 December 2026. The December rollout exposed a stale release record.
+[Authorization #447](https://github.com/Ambiguous-Interactive/ambiguous-organization-build-lock/pull/447)
+approved v1.18.3 at `5f9cab6878b0ada700e1913db566cc8447c88761`.
+The tag and both standard allowlists agreed. The runbook and operator
+facts still directed readers to v1.15.0.
+
+## Cause and change
+
+The authorization PR updated only the policy. The documentation test
+accepted any authorized commit. Even the unchanged record passed that test
+after eight more releases. The repin workflow itself resolves the newest
+approved tag. Its target did not depend on the stale record.
+
+Link the runbook to one release record. Use the highest stable version
+on an approved lock commit. Require its standard return approval. Verify
+the prior tag and record before writing. Advance the version and commit
+in the same review as both allowlists. Keep Darwin approval separate.
+Authorization still requires a protected merge.
+
+## Checks
+
+- The 35 former focused tests passed. Seven new checks failed before
+  the fix. They cover the live record, changed files, missing or damaged
+  facts, wrong tag or SHA, and a version downgrade.
+- A competing Git ref and a prerelease tag also failed the offer test.
+  Resolve the exact tag ref. Compare stable version components numerically.
+  The updated 40 focused tests passed.
+- Independent review found that the last lock approval can be untagged.
+  A higher tag can point to an earlier entry. The existing approval
+  paths also bypassed the record and return checks. Six regression cases
+  failed. The script now checks the same facts before reporting success
+  or making an offer. It rejects invalid version numbers on both paths.
+- Another review exposed a higher tag on the same proposed commit.
+  Tests also caught differences in version order with leading zeros
+  and tags added after checkout. Refresh release tags, reject ambiguous
+  numbers and check the proposed result against both the tag and commit.
+  Both simulated offers matched the consumer resolver.
+- An old checkout retained the previous tag after remote deletion.
+  Requiring both exact remote refs stops a review from using a stale
+  baseline. Disable pruning to preserve local tags.
+- All 57 focused and 131 related tests passed. A local rehearsal against
+  a bare copy of this repository used a synthetic release. It changed
+  only the policy and facts, preserved Darwin approval and passed all 14
+  documentation checks. In a full checkout the tests reject the original
+  stale record. Shallow CI checks both approvals. Authorization uses
+  a full checkout to establish the latest tag.
+- Keep the existing operations guidance. Its requirement to synchronize
+  live facts already covers this case. The regression checks enforce it.

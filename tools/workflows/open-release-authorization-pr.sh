@@ -9,14 +9,84 @@ set -euo pipefail
 RELEASE_VERSION="${RELEASE_VERSION:-}"
 GITHUB_REPOSITORY="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 policy_path="unity-enrollment-policy.json"
+facts_path="docs/operations-facts.json"
 
-sha_is_authorized() {
-  local release_sha="$1"
-  node - "${release_sha}" "${policy_path}" <<'EOF'
+# Check the same reviewed target as the consumer repin before any success.
+# With an expected previous SHA, recheck the checkout and prepare both files.
+release_record() {
+  node - "${policy_path}" "${facts_path}" "${release_sha}" "v${RELEASE_VERSION}" "${recorded_tag}" "${1:-}" <<'EOF'
 const fs = require("node:fs");
-const [releaseSha, policyPath] = process.argv.slice(2);
+const { execFileSync } = require("node:child_process");
+const [policyPath, factsPath, releaseSha, tag, recordedTag, expectedPrevious] = process.argv.slice(2);
 const policy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
-process.stdout.write(String(policy.approvedLockShas.includes(releaseSha)));
+const keys = ["approvedLockShas", "approvedReturnShas"];
+for (const key of keys) {
+  if (!Array.isArray(policy[key]) ||
+      !policy[key].every((sha) => typeof sha === "string" && /^[a-f0-9]{40}$/.test(sha))) {
+    throw new Error(`${key} must contain full commit SHAs.`);
+  }
+}
+
+// The full checkout includes all tags. A policy can include untagged
+// commits and older lock-only entries. Ignore the order of its arrays.
+const tags = execFileSync("git", [
+  "tag", "--list", "--sort=-version:refname", "--format=%(refname:strip=2) %(objectname) %(*objectname)", "v*"
+], { encoding: "utf8" });
+const approved = new Set(policy.approvedLockShas);
+let latest;
+let proposed;
+for (const line of tags.split("\n")) {
+  const [name, object, peeled] = line.split(" ");
+  const sha = peeled || object;
+  if (!approved.has(sha) && sha !== releaseSha) continue;
+  if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(name)) continue;
+  // Git and the consumer version sort can disagree on leading zeros.
+  // Check every relevant tag, including those below the first match.
+  if (/[v.]0[0-9]/.test(name)) {
+    throw new Error(`${factsPath} cannot select a release with leading zeros in tag ${name}.`);
+  }
+  proposed ??= { tag: name, commit: sha };
+  if (approved.has(sha)) latest ??= { tag: name, commit: sha };
+}
+if (!latest || !policy.approvedReturnShas.includes(latest.commit)) {
+  throw new Error("The newest tagged lock approval must also be in approvedReturnShas.");
+}
+
+const bytes = fs.readFileSync(factsPath);
+const render = (value) => Buffer.from(JSON.stringify(value, null, 2) + "\n");
+let facts;
+try {
+  facts = JSON.parse(bytes.toString("utf8"));
+} catch {
+  throw new Error(`${factsPath} must contain valid JSON.`);
+}
+const prior = facts?.publishedRelease;
+// Do not replace invalid bytes, drop duplicate fields or round unrelated numbers.
+if (!render(facts).equals(bytes) || prior?.commit !== latest.commit || prior.tag !== latest.tag ||
+    recordedTag !== latest.tag || (expectedPrevious && expectedPrevious !== latest.commit)) {
+  throw new Error(`${factsPath} must be lossless and match the newest authorized release.`);
+}
+// Approval applies to a commit. A higher tag on that commit would
+// select another version for consumers as soon as the PR merges.
+if (proposed.tag !== tag || proposed.commit !== releaseSha) {
+  throw new Error(`${factsPath} would disagree with the consumer target ${proposed.tag}.`);
+}
+if (expectedPrevious || releaseSha !== latest.commit) {
+  for (const key of keys) {
+    if (policy[key].includes(releaseSha)) {
+      throw new Error(`${releaseSha} is already listed in ${key}.`);
+    }
+  }
+}
+if (!expectedPrevious) {
+  process.stdout.write(latest.commit);
+} else {
+  for (const key of keys) policy[key].push(releaseSha);
+  prior.tag = tag;
+  prior.commit = releaseSha;
+  fs.writeFileSync(policyPath, render(policy));
+  fs.writeFileSync(factsPath, render(facts));
+}
 EOF
 }
 
@@ -69,48 +139,41 @@ if [[ -z "${RELEASE_VERSION}" ]]; then
     echo "No published release exists to authorize."
     exit 0
   fi
-  if ! git fetch --force origin "refs/tags/${newest_tag}:refs/tags/${newest_tag}" >/dev/null 2>&1; then
-    echo "::error::Could not examine the newest published release tag; refusing to claim the newest published release is authorized." >&2
-    exit 1
-  fi
-  newest_sha="$(git rev-parse "${newest_tag}^{commit}" 2>/dev/null)" || {
-    echo "::error::Could not resolve the newest published release tag; refusing to claim the newest published release is authorized." >&2
-    exit 1
-  }
-  if [[ ! "${newest_sha}" =~ ^[a-f0-9]{40}$ ]]; then
-    echo "::error::Newest release commit is not a full SHA; refusing to claim the newest published release is authorized." >&2
-    exit 1
-  fi
-  if [[ "$(sha_is_authorized "${newest_sha}")" == "true" ]]; then
-    echo "Every published release is already authorized."
-    exit 0
-  fi
   RELEASE_VERSION="${newest_tag#v}"
 fi
 
-git fetch --force origin "refs/tags/v${RELEASE_VERSION}:refs/tags/v${RELEASE_VERSION}"
-release_sha="$(git rev-parse "v${RELEASE_VERSION}^{commit}")"
-
+if [[ ! "${RELEASE_VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+  echo "::error::Expected a stable release version." >&2
+  exit 1
+fi
+# A wildcard fetch can keep tags removed upstream. Require both exact refs.
+# Read only the ref name here. The release check validates the full record.
+recorded_tag="$(jq -ser '
+  select(length == 1) | .[0].publishedRelease.tag | strings |
+  select(test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\z"))
+' "${facts_path}" 2>/dev/null)" || {
+  echo "::error::Expected a stable release tag in ${facts_path}." >&2
+  exit 1
+}
+if ! git fetch --no-prune --force origin "refs/tags/v${RELEASE_VERSION}:refs/tags/v${RELEASE_VERSION}" \
+  "refs/tags/${recorded_tag}:refs/tags/${recorded_tag}" 'refs/tags/v*:refs/tags/v*' >/dev/null 2>&1; then
+  echo "::error::Could not verify the published and recorded release tags on origin. Authorization is unconfirmed." >&2
+  exit 1
+fi
+release_sha="$(git rev-parse --verify "refs/tags/v${RELEASE_VERSION}^{commit}" 2>/dev/null)" || {
+  echo "::error::Could not resolve the newest published release tag; refusing to claim the newest published release is authorized." >&2
+  exit 1
+}
 if [[ ! "${release_sha}" =~ ^[a-f0-9]{40}$ ]]; then
   echo "::error::Release commit is not a full SHA: ${release_sha}" >&2
   exit 1
 fi
 
-if [[ "$(sha_is_authorized "${release_sha}")" == "true" ]]; then
+previous_sha="$(release_record)"
+if [[ "${previous_sha}" == "${release_sha}" ]]; then
   echo "Release ${RELEASE_VERSION} (${release_sha}) is already authorized."
   exit 0
 fi
-
-previous_sha="$(node - <<'EOF'
-const fs = require("node:fs");
-const policy = JSON.parse(fs.readFileSync("unity-enrollment-policy.json", "utf8"));
-const shas = policy.approvedLockShas;
-if (!Array.isArray(shas) || shas.length === 0) {
-  process.exit(1);
-}
-process.stdout.write(shas[shas.length - 1]);
-EOF
-)"
 
 changed_files="$(git diff --name-only "${previous_sha}" "${release_sha}" -- .github/actions .github/dist)"
 if [[ -z "${changed_files}" ]]; then
@@ -140,26 +203,9 @@ git checkout -B "${branch}" origin/main
 # reads and writes is not the one the earlier check read.
 check_policy_readable
 
-node - "${release_sha}" "${policy_path}" <<'EOF'
-const fs = require("node:fs");
-const [releaseSha, policyPath] = process.argv.slice(2);
-if (!/^[a-f0-9]{40}$/.test(releaseSha)) {
-  throw new Error("Release SHA is not a full lowercase commit SHA.");
-}
-const policy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
-for (const key of ["approvedLockShas", "approvedReturnShas"]) {
-  if (!Array.isArray(policy[key])) {
-    throw new Error(`${key} must be an array.`);
-  }
-  if (policy[key].includes(releaseSha)) {
-    throw new Error(`${releaseSha} is already listed in ${key}.`);
-  }
-  policy[key].push(releaseSha);
-}
-fs.writeFileSync(policyPath, `${JSON.stringify(policy, null, 2)}\n`);
-EOF
+release_record "${previous_sha}"
 
-git add "${policy_path}"
+git add "${policy_path}" "${facts_path}"
 git commit -m "chore: authorize v${RELEASE_VERSION} adoption"
 git push --force origin "${branch}"
 
@@ -178,6 +224,7 @@ ${changed_files}
 - If the diff touches \`return-unity-license\` or its runtime, review the credential-bearing return path first.
 
 Merging adds ${release_sha} to \`approvedLockShas\` and \`approvedReturnShas\` in \`${policy_path}\`.
+It updates \`publishedRelease\` in \`${facts_path}\`. Darwin return approval stays unchanged.
 EOF
 
 # The repository may block the workflow identity from opening pull requests.
