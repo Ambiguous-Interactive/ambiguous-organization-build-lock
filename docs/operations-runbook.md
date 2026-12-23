@@ -767,8 +767,8 @@ up. The acquire action publishes each phase separately, so the distinction does
 not need log reading.
 
 - `runner-wait-ms` is the time the job waited for a GitHub runner before the
-  action could start. It is empty when the wait cannot be proven. An empty value
-  means unproven, not zero.
+  action could start. It stays empty if acquire cannot verify the check
+  run or the job timeline. An empty value means unproven, not zero.
 - `wait-ms` is the time the action itself spent.
 - `queue-position` is the FIFO position where the caller waited, and 0 when no
   holder or reservation ever withheld it.
@@ -940,13 +940,19 @@ If a queue lookup times out, the reaper saves the completed entries it
 already proved in the FIFO prefix. It then fails the scan. An invalid run
 status stops queue processing before the reaper writes that prefix.
 
-Job-level proof is the numeric Actions job ID recorded by acquire after finding
-exactly one active job on the declared runner. Never substitute a timestamp
-window or a similarly named matrix leg. If `jobId` is absent (including state
-written by an older client), malformed, missing from the exact run attempt, or
-bound to another runner, retain the holder or queue entry while the workflow
-run is active. Run-level terminal status and lease-governed unavailable-run
-handling remain valid fallback evidence.
+Acquire can record a numeric Actions job ID only for the sole unfinished
+job on the declared runner. Its status must be `in_progress`. Its check URL
+must match the repository and the current `job.check_run_id`. Leave
+`check-run-id` at its default. With a missing or malformed check ID,
+acquire skips the jobs request and its retries. It cannot record a job
+ID or reuse a bound holder or same-attempt queue entry. The reaper can
+still check an ID already in state.
+
+Never substitute a timestamp window or a similarly named matrix leg.
+Retain the holder or queue entry while the workflow runs if `jobId` is
+absent, malformed, missing from that attempt or bound to another runner.
+Older clients can omit `jobId`. Run-level terminal status and lease-governed
+unavailable-run handling remain valid fallback evidence.
 
 Monitor and alert on:
 

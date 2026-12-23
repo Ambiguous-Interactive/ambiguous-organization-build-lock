@@ -2220,10 +2220,9 @@ function matchesJobRun(job, identity) {
     matchesOptionalJobField(job, "run_attempt", identity.runAttempt);
 }
 
-// A stale list can still show the previous job on this runner. The check
-// run can rule out the selected job but cannot select a different one.
+// A stale list can still show the previous job on this runner. Require
+// the current check run to confirm the job selected by runner.
 function matchesCurrentCheckRun(jobs, current, repository, checkRunId) {
-  if (typeof checkRunId !== "string" || !positiveDecimal(checkRunId)) return false;
   const prefix = `https://api.github.com/repos/${repository}/check-runs/`;
   if (current.check_run_url !== prefix + checkRunId) return false;
   const links = new Set();
@@ -2240,7 +2239,7 @@ function matchesCurrentCheckRun(jobs, current, repository, checkRunId) {
 async function resolveCurrentJob(identity, authToken, options = {}) {
   const unresolved = { jobId: "", runnerWaitMs: "" };
   if (
-    !authToken ||
+    !authToken || !identity?.repository ||
     !/^[1-9][0-9]*$/.test(identity.runId || "") ||
     !/^[1-9][0-9]*$/.test(identity.runAttempt || "") ||
     typeof identity.runnerId !== "string" || !identity.runnerId || identity.runnerId !== identity.runnerId.trim()
@@ -2251,6 +2250,17 @@ async function resolveCurrentJob(identity, authToken, options = {}) {
     );
     return unresolved;
   }
+
+  const unverifiedCheckRun = () => {
+    console.log(
+      "::warning::Cannot verify the selected Actions job against the current check run. " +
+        "Skipping the job ID and runner wait for this lookup."
+    );
+    return unresolved;
+  };
+  // No jobs response can prove a missing or invalid check ID.
+  const { checkRunId } = options;
+  if (typeof checkRunId !== "string" || !positiveDecimal(checkRunId)) return unverifiedCheckRun();
 
   let jobs;
   try {
@@ -2282,16 +2292,8 @@ async function resolveCurrentJob(identity, authToken, options = {}) {
     );
     return unresolved;
   }
-  if (options.checkRunId !== undefined && options.checkRunId !== "") {
-    if (!matchesCurrentCheckRun(jobs, current, identity.repository, options.checkRunId)) {
-      console.log(
-        "::warning::Cannot verify the selected Actions job against the current check run. " +
-          "Skipping the job ID and runner wait for this lookup."
-      );
-      return unresolved;
-    }
-    console.log("Verified the Actions job against the current check run.");
-  }
+  if (!matchesCurrentCheckRun(jobs, current, identity.repository, checkRunId)) return unverifiedCheckRun();
+  console.log("Verified the Actions job against the current check run.");
   return { jobId: String(current.id), runnerWaitMs: jobRunnerWaitMs(current) };
 }
 

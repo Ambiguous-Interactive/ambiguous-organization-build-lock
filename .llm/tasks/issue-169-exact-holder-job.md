@@ -4,7 +4,9 @@
 ## Acceptance criteria
 
 - Acquire records the unique active numeric Actions job ID on the declared
-  physical runner when the jobs API proves it.
+  physical runner only when the job's check URL also matches the current
+  check run in that repository. See the
+  [lifecycle rules](../skills/build-lock-lifecycle/references/build-lock-invariants.md).
 - Scheduled stale evaluation uses only that ID, run attempt, and runner; it
   never infers a matrix leg from timestamps or names.
 - Missing, malformed, ambiguous, inaccessible, or mismatched job evidence
@@ -36,7 +38,8 @@
 
 ## Risk and path matrix
 
-- Positive: unique active same-runner job is persisted and evaluated exactly.
+- Positive: verify the unique active job against the caller's check run.
+  Record its job ID and evaluate that ID exactly.
 - Negative: missing and malformed IDs, wrong runner, wrong ID, and multiple
   active same-runner jobs retain active run state.
 - Error: jobs API authorization, absence, malformed responses, pagination, and

@@ -35,10 +35,13 @@
   Bind a caller only to the sole unfinished job on its runner. Require
   `in_progress` even when a queued job already names that runner.
   Another running job with a missing or ambiguous runner can hide a match.
-  When `job.check_run_id` is available, require its exact check URL on
-  that job in the caller's repository. Reject malformed or duplicate URLs.
+  Require `job.check_run_id` and its exact check URL on that job in
+  the caller's repository. Reject malformed or duplicate URLs.
   Never compare a check ID to a job ID or use it to choose a job.
-  With no check context, the runner assignment can still be stale.
+  Reject missing or malformed check IDs before requesting the job list.
+  Leave the job ID and runner wait empty in that case.
+  Keep run-level evidence for unbound entries. The reaper can
+  still verify existing exact IDs without the original check context.
   Never reuse or clear a bound holder or same-attempt queue entry on
   acquire without proving the same job ID. Check again on cleanup retries
   and in the post step. Preserve queue advancement on reruns and explicit

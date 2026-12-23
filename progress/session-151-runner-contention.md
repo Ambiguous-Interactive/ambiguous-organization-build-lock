@@ -136,8 +136,7 @@ what the API returned at admission.
 Both acquire actions use the job context by default. Compare the selected
 job's URL with the expected repository and check ID. Reject malformed
 or duplicate links. Never fetch the URL or use the check ID as the job ID.
-The test now keeps both entries while the workflow runs. Without the
-check context, the original runner and attempt checks still apply.
+The test now keeps both entries while the workflow runs.
 
 - The digest matched the official [runner 2.338.2 release](https://github.com/actions/runner/releases/tag/v2.338.2).
   The offline tests used its template reader, evaluator and action schema
@@ -146,7 +145,28 @@ check context, the original runner and attempt checks still apply.
   This does not prove that a hosted job supplies the ID.
 - A second replay used fresh check URLs for all 688 job records from
   the 89 attempts above. All 143 target jobs matched. Acquire rejected
-  all 143 incorrect check IDs. The replay without check context still passed.
+  all 143 incorrect check IDs. An earlier version also bound all 143
+  jobs without check context. The requirement below supersedes that result.
+
+Review of [#451](https://github.com/Ambiguous-Interactive/ambiguous-organization-build-lock/pull/451)
+reproduced the stale assignment with an empty check ID. Omitting the
+input in the runtime test gave the same result. Both cases recorded
+job 41 and let its completion retire the live holder and waiter.
+Require a matching check run for every new job ID and runner wait.
+Without that proof, keep unbound entries while the workflow runs.
+Refuse reuse of a bound holder or same-attempt queue entry. Tests with
+matching check evidence still cover runner selection and complete pages.
+The reaper continues to check IDs already in state.
+
+Replaying the same 89 attempts retained all 143 unbound holders and
+waiters with each missing, empty or incorrect check ID. Valid check IDs
+matched all 143 targets. Only those jobs became eligible for removal
+after their recorded completion while the run was still active.
+
+An HTTP 429 test made five jobs requests and simulated four 60-second
+waits even when no check ID was available. Validate the ID before the
+request. Missing, empty and malformed IDs now cause no request or wait.
+A valid ID still requires a lookup, even when the job URL later disagrees.
 
 Independent review also tested a holder that already recorded job 41.
 A null check URL on a third job prevented verification of job 42.

@@ -478,11 +478,10 @@ a newer schema than the running action fail closed with an upgrade error.
 Schema 3 adds `runnerId` to holders and queue entries. Compatible clients keep
 writing schema 2 until `runnerSerialization` is activated, then the state
 upgrades one-way so a temporary configuration outage cannot disable it.
-Every schema may also carry an optional numeric `jobId`. Acquire records it
-only when the Actions API identifies exactly one active job on the declared
-physical runner. Older clients preserve safety if they omit or drop this
-optional field: while the workflow run remains active, the central reaper
-retains any holder or queue entry whose exact numeric job ID is unavailable.
+Every schema can carry a numeric `jobId`. To record it, acquire must
+find exactly one unfinished job on the declared runner. That job must
+be in progress and its check run must match the caller's check run.
+A stale list can still show the preceding job on the same runner.
 
 Leave `check-run-id` at its default in both acquire actions. GitHub.com
 provides [`job.check_run_id`](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context)
@@ -491,9 +490,14 @@ for the current job. Acquire compares it with the selected job's
 in the existing attempt list. This check can reject a stale runner
 assignment. It cannot select a job. Acquire never requests the URL.
 Only a verified match logs `Verified the Actions job against the current check run.`
-If the evidence conflicts, acquire records no new `jobId` and leaves
-`runner-wait-ms` empty. An empty input, as on GitHub Enterprise Server,
-keeps the existing runner and attempt checks without this extra protection.
+If the check ID is missing, empty or malformed, acquire skips the jobs
+request. If the ID is valid, acquire checks it against the attempt list.
+Without a match, acquire records no new `jobId` and leaves
+`runner-wait-ms` empty. This also applies on GitHub
+Enterprise Server without that context. Acquire cannot reuse a bound
+holder or same-attempt queue entry without proving the job ID. The
+reaper keeps unbound entries while the workflow runs. It can still
+verify completion using an exact ID already in state.
 
 Schema 4 adds `reservations`. Confirmed resource cleanup creates a cooldown;
 unknown cleanup creates a non-expiring quarantine. Both consume capacity.
@@ -896,6 +900,7 @@ Both acquisition and reaping require a complete job list for the attempt.
 A changing count, incomplete page, repeated ID or conflicting run identity
 prevents the list from proving a job ID or completion. Only one unfinished
 job can match the runner at acquisition. Its status must be `in_progress`.
+Its check URL must match the repository and the caller's check run ID.
 The central reaper alone evaluates staleness. Acquire treats every observed holder
 and queued entry as live until the reaper has reconciled it.
 

@@ -3000,6 +3000,7 @@ test("acquire publishes both wait phases and explains the wait it survived", asy
                       id: 77,
                       runner_name: "runner-a",
                       status: "in_progress",
+                      check_run_url: "https://api.github.com/repos/owner/repo/check-runs/1234",
                       created_at: "2026-06-06T00:00:00.000Z",
                       started_at: "2026-06-06T00:00:45.000Z"
                     }
@@ -3013,6 +3014,7 @@ test("acquire publishes both wait phases and explains the wait it survived", asy
             }, async (logs) => {
               await acquire(semaphoreConfig({
                 githubToken: "gh-token",
+                checkRunId: "1234",
                 runnerId: "runner-a",
                 timeoutMinutes: 30
               }));

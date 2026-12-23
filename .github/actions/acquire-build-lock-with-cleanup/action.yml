@@ -12,15 +12,14 @@ inputs:
     description: Stable physical runner identity. Required when runner serialization is activated.
     required: false
   check-run-id:
-    description: The current job's check run ID. Leave the default to verify the runner assignment.
+    description: Leave the default. Without the current check run ID, acquire records no job ID or runner wait.
     required: false
     default: ${{ job.check_run_id }}
   github-token:
     description: >-
       GitHub token with Actions read access, plus pull request read access for PR
-      runs. Records the exact numeric job ID for safe stale reaping and binds
-      queued PR admission to the event head. It also measures runner-wait-ms, so that
-      output stays empty without it.
+      runs. Acquire uses this token to verify the job ID and measure runner-wait-ms.
+      It also checks the PR head while the job waits in the queue.
     required: false
   pull-request-number:
     description: Pull request number to revalidate throughout the FIFO wait. Required for pull request runs.
@@ -74,9 +73,10 @@ outputs:
   runner-wait-ms:
     description: >-
       Milliseconds the job waited for a GitHub runner before this action could start.
-      Measured from the exact job's own Actions timeline. Empty when the wait cannot be
-      proven, which needs github-token and runner-id. A proven wait shorter than the
-      one-second resolution of that timeline reports 0. An unproven wait is never 0.
+      The exact job's Actions timeline supplies this measurement. Verification
+      needs github-token, runner-id and check-run-id. An unverified wait stays
+      empty. A verified wait under the timeline's one-second resolution reports 0.
+      An unproven wait is never 0.
   queue-position:
     description: >-
       1-based organization FIFO position where this caller waited, and 0 when no holder or

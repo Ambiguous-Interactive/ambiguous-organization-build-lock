@@ -2308,6 +2308,7 @@ test("exact holder-job lookup retains holders and queue entries with invalid pro
 // FIFO. The runner wait is the exact job's own Actions timeline, so it is measured
 // from the job record the caller lookup already reads. An unprovable wait stays
 // empty; it is never reported as zero.
+const checkRunBase = "https://api.github.com/repos/owner/repo/check-runs/";
 const currentJobTimingCases = [
   {
     name: "measures the wait between job creation and job start",
@@ -2409,12 +2410,12 @@ for (const timingCase of currentJobTimingCases) {
         total_count: 3,
         jobs: [
           { id: 40, runner_name: "runner-a", status: "completed" },
-          timingCase.job,
+          { ...timingCase.job, check_run_url: checkRunBase + "1234" },
           { id: 42, runner_name: "runner-b", status: "in_progress" }
         ]
       });
     }, async () => {
-      const resolved = await resolveCurrentJob(identity, "github-token");
+      const resolved = await resolveCurrentJob(identity, "github-token", { checkRunId: "1234" });
       assert.equal(resolved.jobId, "41");
       assert.equal(resolved.runnerWaitMs, timingCase.runnerWaitMs);
     });
@@ -2425,8 +2426,11 @@ for (const timingCase of currentJobTimingCases) {
 test("current job lookup cannot record an array as a job ID", async () => {
   const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
   await withMockedFetch(async () => jsonResponse(200, {
-    total_count: 1, jobs: [{ id: [51], runner_name: "runner-a", status: "in_progress" }]
-  }), async () => assert.equal((await resolveCurrentJob(identity, "github-token")).jobId, ""));
+    total_count: 1, jobs: [{ id: [51], runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" }]
+  }), async (logs) => {
+    assert.equal((await resolveCurrentJob(identity, "github-token", { checkRunId: "1234" })).jobId, "");
+    assert.match(logs.join("\n"), /inconsistent workflow job list/);
+  });
 });
 
 test("current job lookup records no job and no runner wait without a unique active job", async () => {
@@ -2441,11 +2445,11 @@ test("current job lookup records no job and no runner wait without a unique acti
     await withMockedFetch(async () => jsonResponse(200, {
       total_count: 2,
       jobs: [
-        { id: 51, runner_name: "runner-a", status: "in_progress" },
-        { id, runner_name: "runner-a", status: "in_progress" }
+        { id: 51, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" },
+        { id, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1235" }
       ]
     }), async (logs) => {
-      const resolved = await resolveCurrentJob(identity, "github-token");
+      const resolved = await resolveCurrentJob(identity, "github-token", { checkRunId: "1234" });
       assert.deepEqual(resolved, { jobId: "", runnerWaitMs: "" });
       assert.match(logs.join("\n"), id === 52 ? /found 2 unfinished jobs/ : /inconsistent workflow job list/);
     });
@@ -2473,13 +2477,15 @@ test("exact job completion requires distinct, valid same-runner job IDs", async 
 
 test("a caller must be the only unfinished job on the runner and already in progress", async () => {
   const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
-  const current = { id: 41, runner_name: "runner-a", status: "in_progress" };
+  const current = { id: 41, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" };
   for (const status of ["queued", "waiting", "requested", "pending", "unknown", ["in_progress"], null]) {
-    const other = { id: 42, runner_name: "runner-a", status };
+    const other = { id: 42, runner_name: "runner-a", status, check_run_url: checkRunBase + "1235" };
     for (const jobs of [[other], [other, current]]) {
-      await withMockedFetch(async () => jsonResponse(200, { total_count: jobs.length, jobs }), async () => {
-        assert.deepEqual(await resolveCurrentJob(identity, "consumer"),
+      await withMockedFetch(async () => jsonResponse(200, { total_count: jobs.length, jobs }), async (logs) => {
+        const checkRunId = jobs.length === 1 ? "1235" : "1234";
+        assert.deepEqual(await resolveCurrentJob(identity, "consumer", { checkRunId }),
           { jobId: "", runnerWaitMs: "" }, JSON.stringify(jobs));
+        assert.match(logs.join("\n"), /Cannot identify one job in progress/);
       });
     }
   }
@@ -2489,6 +2495,7 @@ test("ambiguous runner assignments cannot retire a live holder or waiter through
   const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
   const candidate = {
     id: 41, runner_name: "runner-a", status: "in_progress",
+    check_run_url: checkRunBase + "1234",
     created_at: "2026-06-05T23:59:30Z", started_at: "2026-06-05T23:59:31Z"
   };
   const unresolved = { jobId: "", runnerWaitMs: "" };
@@ -2505,13 +2512,14 @@ test("ambiguous runner assignments cannot retire a live holder or waiter through
     ["invalid status without a name", { status: ["queued"] }]
   ]) {
     await t.test(name, async () => {
-      const sibling = { id: 42, status: "in_progress", ...fields };
+      const sibling = { id: 42, status: "in_progress", check_run_url: checkRunBase + "1235", ...fields };
       let jobs = [sibling];
       await withMockedFetch(async (url) => jsonResponse(200, new URL(url).pathname.endsWith("/jobs")
-        ? { total_count: jobs.length, jobs } : { id: 123, status: "in_progress", run_attempt: 1 }), async () => {
-        assert.deepEqual(await resolveCurrentJob(identity, "consumer"), unresolved);
+        ? { total_count: jobs.length, jobs } : { id: 123, status: "in_progress", run_attempt: 1 }), async (logs) => {
+        assert.deepEqual(await resolveCurrentJob(identity, "consumer", { checkRunId: "1235" }), unresolved);
         jobs = [candidate, sibling];
-        const resolved = await resolveCurrentJob(identity, "consumer");
+        const resolved = await resolveCurrentJob(identity, "consumer", { checkRunId: "1234" });
+        assert.equal(logs.filter((line) => line.includes("Cannot identify one job in progress")).length, 2);
         const holder = { ...identity };
         if (resolved.jobId) holder.jobId = resolved.jobId;
         const { acquiredAt: _acquiredAt, expiresAt: _expiresAt, ...entry } = holder;
@@ -2529,7 +2537,7 @@ test("ambiguous runner assignments cannot retire a live holder or waiter through
 test("unassigned waiting jobs, skipped jobs and other named runners allow an exact binding", async () => {
   const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
   const jobs = [
-    { id: 41, runner_name: "runner-a", status: "in_progress" },
+    { id: 41, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" },
     { id: 42, runner_name: null, status: "queued" },
     { id: 43, status: "waiting" },
     { id: 44, runner_name: "", status: "pending" },
@@ -2540,7 +2548,7 @@ test("unassigned waiting jobs, skipped jobs and other named runners allow an exa
   ];
   await withMockedFetch(async (url) => jsonResponse(200, new URL(url).pathname.endsWith("/jobs")
     ? { total_count: jobs.length, jobs } : { id: 123, status: "in_progress", run_attempt: 1 }), async () => {
-    const { jobId } = await resolveCurrentJob(identity, "consumer");
+    const { jobId } = await resolveCurrentJob(identity, "consumer", { checkRunId: "1234" });
     assert.equal(jobId, "41");
     jobs[0].status = "completed";
     jobs[1].status = "in_progress";
@@ -2552,7 +2560,7 @@ test("unassigned waiting jobs, skipped jobs and other named runners allow an exa
   });
 });
 
-test("a stale runner assignment cannot bind a caller with a different check run", async () => {
+async function verifyStaleRunnerAssignment(checkRunId) {
   const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
   const base = "https://api.github.com/repos/owner/repo/check-runs/";
   const jobs = [
@@ -2566,8 +2574,12 @@ test("a stale runner assignment cannot bind a caller with a different check run"
     requests.push(request.method + " " + pathname);
     return jsonResponse(200, pathname === run
       ? { id: 123, status: "in_progress", run_attempt: 1 } : { total_count: jobs.length, jobs });
-  }, async () => {
-    const resolved = await resolveCurrentJob(identity, "consumer", { checkRunId: "1235" });
+  }, async (logs) => {
+    const resolved = await resolveCurrentJob(identity, "consumer", { checkRunId });
+    assert.deepEqual(logs, [
+      "::warning::Cannot verify the selected Actions job against the current check run. " +
+        "Skipping the job ID and runner wait for this lookup."
+    ]);
     jobs[0].status = "completed";
     Object.assign(jobs[1], { status: "in_progress", runner_name: "runner-a" });
     const holder = { ...identity, jobId: resolved.jobId };
@@ -2575,11 +2587,71 @@ test("a stale runner assignment cannot bind a caller with a different check run"
     const stale = await evaluateStale(holder, "reader");
     const finished = await queueEntryIsFinished(entry, "reader");
     assert.deepEqual([resolved.jobId, stale.stale, finished], ["", false, false]);
-    assert.deepEqual(requests, ["GET " + run + "/attempts/1/jobs", "GET " + run, "GET " + run]);
+    const lookup = checkRunId ? ["GET " + run + "/attempts/1/jobs"] : [];
+    assert.deepEqual(requests, [...lookup, "GET " + run, "GET " + run]);
   });
+}
+
+test("a stale runner assignment cannot bind a caller without a matching check run", async (t) => {
+  await t.test("different check run", () => verifyStaleRunnerAssignment("1235"));
+  await t.test("empty check context", () => verifyStaleRunnerAssignment(""));
+  await t.test("missing check context", () => verifyStaleRunnerAssignment(undefined));
 });
 
-test("check run evidence can only veto a job selected by runner", async (t) => {
+test("fresh admission without a check run stores no job ID or runner wait", async () => {
+  const store = accountHealthFetchStore(accountHealthState());
+  let jobRequests = 0;
+  const config = semaphoreConfig({ githubToken: "consumer", runnerId: "runner-a", checkRunId: "" });
+  await withTempFile(async (outputFile) => {
+    await withActionEnv({ ...semaphoreActionEnv, GITHUB_OUTPUT: outputFile }, async () => {
+      await withMockedFetch(async (url, request) => {
+        if (new URL(url).pathname.endsWith("/jobs")) jobRequests++;
+        return store.fetch(url, request);
+      }, () => acquire(config));
+    });
+    const outputs = readEnvironmentFile(outputFile);
+    assert.equal(outputs.acquired, "true");
+    assert.equal(outputs["runner-wait-ms"], "");
+  });
+  assert.equal(jobRequests, 0);
+  assert.equal(Object.hasOwn(store.state().holder, "jobId"), false);
+  assert.equal(Object.hasOwn(store.state().holders[0], "jobId"), false);
+});
+
+test("incomplete caller evidence skips the jobs request and its rate limit waits", async (t) => {
+  const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
+  for (const [name, checkRunId, token = "consumer", overrides = {}] of [
+    ["missing token", "1234", ""],
+    ["missing repository", "1234", "consumer", { repository: undefined }],
+    ["missing run", "1234", "consumer", { runId: undefined }],
+    ["missing attempt", "1234", "consumer", { runAttempt: undefined }],
+    ["missing runner", "1234", "consumer", { runnerId: undefined }],
+    ["missing check context", undefined],
+    ["empty check context", ""],
+    ...[null, 1234, ["1234"], "0", "01234", " 1234", "1234\n", "1e3", "1234?value"].map((id) =>
+      ["invalid check ID " + JSON.stringify(id), id])
+  ]) {
+    await t.test(name, async () => {
+      const requests = [];
+      const waits = [];
+      await withMockedFetch(async (url, request) => {
+        requests.push(request.method + " " + new URL(url).pathname);
+        return jsonResponse(429, { message: "rate limited" }, { "retry-after": "60" });
+      }, async (logs) => {
+        const result = await resolveCurrentJob({ ...identity, ...overrides }, token, {
+          checkRunId, apiOptions: { sleep: async (ms) => waits.push(ms) }
+        });
+        assert.deepEqual(result, { jobId: "", runnerWaitMs: "" });
+        assert.deepEqual({ requests, waits }, { requests: [], waits: [] });
+        assert.equal(logs.length, 1);
+        assert.match(logs[0], /^::warning::Cannot/);
+        assert.doesNotMatch(logs[0], /1234|consumer|check-runs\//);
+      });
+    });
+  }
+});
+
+test("a job selected by runner requires a matching check run", async (t) => {
   const identity = withRunner(semaphoreHolder("owner/repo", "123", "first"), "runner-a");
   const base = "https://api.github.com/repos/owner/repo/check-runs/";
   const link = base + "1234";
@@ -2592,8 +2664,6 @@ test("check run evidence can only veto a job selected by runner", async (t) => {
   for (const [name, checkRunId, url, second, trusted = false] of [
     ["distinct job and check IDs", "1234", link, other, true],
     ["absent sibling link", "1234", link, sibling, true],
-    ["absent check context", undefined, undefined, sibling, true],
-    ["empty check context", "", undefined, sibling, true],
     ["job ID is not a check ID", "41", link, other],
     ["missing check URL", "1234", undefined, other],
     ["null check URL", "1234", null, other],
@@ -2606,9 +2676,7 @@ test("check run evidence can only veto a job selected by runner", async (t) => {
     ["malformed sibling URL", "1234", link, { ...sibling, check_run_url: base + "01234" }],
     ["null sibling URL", "1234", link, { ...sibling, check_run_url: null }],
     ["second runner match", "1234", link, { ...other, runner_name: "runner-a" }],
-    ["unknown active runner", "1234", link, { ...other, status: "in_progress" }],
-    ...[null, 1234, ["1234"], "0", "01234", " 1234", "1234\n", "1e3", "1234?value"].map((id) =>
-      ["invalid input " + JSON.stringify(id), id, base + id, other])
+    ["unknown active runner", "1234", link, { ...other, status: "in_progress" }]
   ]) {
     await t.test(name, async () => {
       const jobs = [{ ...target, check_run_url: url }, second];
@@ -2623,7 +2691,7 @@ test("check run evidence can only veto a job selected by runner", async (t) => {
         assert.equal(logs.some((line) => line.includes("::warning::")), !trusted);
         const verified = "Verified the Actions job against the current check run.";
         assert.deepEqual(logs.filter((line) => line.includes("Verified the Actions job")),
-          trusted && checkRunId ? [verified] : []);
+          trusted ? [verified] : []);
         assert.doesNotMatch(logs.join("\n"), /1234|check-runs\//);
       });
     });
@@ -2637,6 +2705,7 @@ test("only a complete attempt job list can bind or retire an exact job", async (
   const sibling = (id) => ({ id, status: "queued", runner_name: null });
   const target = {
     id: 41, runner_name: "runner-a", run_id: 123, run_attempt: 1,
+    check_run_url: checkRunBase + "1234",
     created_at: "2026-06-05T23:59:30Z", started_at: "2026-06-05T23:59:31Z"
   };
   const first = [target, ...Array.from({ length: 99 }, (_, i) => sibling(i + 42))];
@@ -2676,7 +2745,7 @@ test("only a complete attempt job list can bind or retire an exact job", async (
           ? { ...job, status: current ? "in_progress" : "completed" } : job);
         return jsonResponse(200, { total_count: data[0], jobs });
       }, async (logs) => {
-        const resolved = await resolveCurrentJob(identity, "consumer");
+        const resolved = await resolveCurrentJob(identity, "consumer", { checkRunId: "1234" });
         current = false;
         const stale = await evaluateStale(holder, "reader");
         const finished = await queueEntryIsFinished(entry, "reader");
@@ -3271,12 +3340,15 @@ test("an incident during job ID backfill blocks admission and preserves the exis
   const store = accountHealthFetchStore(accountHealthState([holder]), {
     afterWrite: (state) => ({ ...state, activeIncident: incident })
   });
-  const config = semaphoreConfig({ githubToken: "consumer", runnerId: "runner-a", registerPostCleanup: true });
+  const config = semaphoreConfig({
+    githubToken: "consumer", runnerId: "runner-a", checkRunId: "1234", registerPostCleanup: true
+  });
   await withTempFile((stateFile) => withTempFile(async (outputFile) => {
     await withActionEnv({ ...semaphoreActionEnv, GITHUB_STATE: stateFile, GITHUB_OUTPUT: outputFile }, async () => {
       await withMockedFetch(async (url, request) => {
         if (new URL(url).pathname.endsWith("/jobs")) {
-          return jsonResponse(200, { total_count: 1, jobs: [{ id: 42, runner_name: "runner-a", status: "in_progress" }] });
+          const job = { id: 42, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" };
+          return jsonResponse(200, { total_count: 1, jobs: [job] });
         }
         return store.fetch(url, request);
       }, () => assert.rejects(() => acquire(config), /Recover build lock/));
@@ -3305,7 +3377,7 @@ test("idempotent acquire fails closed on a conflicting exact holder job ID", asy
       if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
         return jsonResponse(200, {
           total_count: 1,
-          jobs: [{ id: 81, runner_name: "runner-a", status: "in_progress" }]
+          jobs: [{ id: 81, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" }]
         });
       }
       if (parsed.pathname === "/repos/o/r/git/ref/heads/lock-state") {
@@ -3321,7 +3393,7 @@ test("idempotent acquire fails closed on a conflicting exact holder job ID", asy
       return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
     }, async () => {
       await assert.rejects(
-        () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a" })),
+        () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a", checkRunId: "1234" })),
         /refusing conflicting exact job 81/
       );
     });
@@ -3341,8 +3413,10 @@ test("acquire must prove the existing job before reusing a holder or queue entry
   ];
   for (const kind of ["holder", "queue"]) {
     for (const [name, schemaVersion, jobs, config = {}, incident = false] of [
-      ["missing token", 1, [], { githubToken: "", checkRunId: "" }],
-      ["ambiguous active jobs", 2, [current, { ...previous, status: "in_progress" }], { checkRunId: "" }],
+      ["missing token", 1, [current], { githubToken: "" }],
+      ["ambiguous active jobs", 2, [current, { ...previous, status: "in_progress" }]],
+      ["empty check context", 3, stale, { checkRunId: "" }],
+      ["missing check context", 3, stale, { checkRunId: undefined }],
       ["null sibling link", 3, [previous, current, queued]],
       ["stale assignment", 3, stale],
       ["missing selected link", 3, [previous, { ...current, check_run_url: undefined }]],
@@ -3386,7 +3460,7 @@ test("acquire must prove the existing job before reusing a holder or queue entry
 
 test("acquire and post cleanup keep a replacement exact job after a state change", async (t) => {
   const bound = { ...withRunner(semaphoreHolder("owner/repo", "123", "playmode"), "runner-a"), jobId: "41" };
-  const job = { id: 42, runner_name: "runner-a", status: "in_progress" };
+  const job = { id: 42, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" };
   for (const [name, known, incident] of [
     ["unresolved caller", false, false],
     ["different caller", true, false],
@@ -3396,7 +3470,7 @@ test("acquire and post cleanup keep a replacement exact job after a state change
       const replacement = accountHealthState([bound], [], [], incident ? accountIncident() : null);
       const store = accountHealthFetchStore(accountHealthState(), { afterWrite: () => replacement });
       const config = semaphoreConfig({
-        runnerId: "runner-a", githubToken: known ? "consumer" : "", registerPostCleanup: true
+        runnerId: "runner-a", githubToken: known ? "consumer" : "", checkRunId: "1234", registerPostCleanup: true
       });
       await withTempFile(async (stateFile) => {
         await withImmediateTimers(() => withMockedFetch(async (url, request) => {
@@ -3505,7 +3579,7 @@ test("same-attempt queue refresh serializes a missing exact job ID", async () =>
           if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
             return jsonResponse(200, {
               total_count: 1,
-              jobs: [{ id: 82, runner_name: "runner-a", status: "in_progress" }]
+              jobs: [{ id: 82, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" }]
             });
           }
           if (parsed.pathname === "/repos/o/r/git/ref/heads/lock-state") {
@@ -3526,7 +3600,7 @@ test("same-attempt queue refresh serializes a missing exact job ID", async () =>
           return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
         }, async () => {
           await assert.rejects(
-            () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a" })),
+            () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a", checkRunId: "1234" })),
             /Timed out waiting for build lock/
           );
         });
@@ -3997,7 +4071,7 @@ test("fresh admission does not succeed when post-write state loses its proven ex
             if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
               return jsonResponse(200, {
                 total_count: 1,
-                jobs: [{ id: 91, runner_name: "runner-a", status: "in_progress" }]
+                jobs: [{ id: 91, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" }]
               });
             }
             if (parsed.pathname === "/repos/o/r/git/ref/heads/lock-state") {
@@ -4023,7 +4097,7 @@ test("fresh admission does not succeed when post-write state loses its proven ex
             return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
           }, async () => {
             await assert.rejects(
-              () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a" })),
+              () => acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a", checkRunId: "1234" })),
               /refusing conflicting exact job 91/
             );
           });
@@ -4145,7 +4219,7 @@ test("acquire takes a free slot alongside an active holder when max holders allo
         if (parsed.pathname === "/repos/owner/repo/actions/runs/123/attempts/1/jobs") {
           return jsonResponse(200, {
             total_count: 1,
-            jobs: [{ id: 73, runner_name: "runner-a", status: "in_progress" }]
+            jobs: [{ id: 73, runner_name: "runner-a", status: "in_progress", check_run_url: checkRunBase + "1234" }]
           });
         }
         if (parsed.pathname === "/repos/other/repo/actions/runs/888") {
@@ -4153,7 +4227,7 @@ test("acquire takes a free slot alongside an active holder when max holders allo
         }
         return jsonResponse(404, { message: `unexpected path ${parsed.pathname}` });
       }, async (logs) => {
-        await acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a" }));
+        await acquire(semaphoreConfig({ githubToken: "github-token", runnerId: "runner-a", checkRunId: "1234" }));
 
         assert.match(logs.join("\n"), /Max concurrent holders: 2/);
       });
