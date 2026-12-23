@@ -635,6 +635,21 @@ assignment before any workflow step. The first step checks the registered
 name and the computer name before checkout. The script checks them again
 before reading any files. This job uses no Unity license.
 
+If preflight fails, use the fixed reason in **Verify the approved runner
+set**.
+
+- If GitHub limited requests, wait for the rate limit to clear. Confirm
+  the registration freeze again before a new manual run.
+- For access failures, check the reader installation and its runner read
+  permission.
+- For inventory failures, ask the owner to verify the default group and
+  its members. Check that platform labels agree with each operating system.
+  Confirm that the requested labels select only the intended runners.
+
+A missing field or incomplete list cannot establish eligibility. Keep the
+job stopped if there is any doubt. Do not log API responses or add a
+fallback runner.
+
 The pinned encryption certificate expires on 2026-12-26 16:25:19 UTC.
 After expiry, the Windows step fails before inspection. It reports a
 generic error about the target, permissions and certificate. If another
