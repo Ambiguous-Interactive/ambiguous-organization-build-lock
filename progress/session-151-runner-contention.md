@@ -19,6 +19,36 @@ two job records returned 404. The next quarantine took 64 to 1,422 seconds
 from queue entry in the six confirmed cases. These are historical delays.
 They do not predict dispatch latency or prove an external license return.
 
+## What a faster acquire can improve
+
+Match Unity Helpers `unity-tests` admissions from 6 December at 19:15 UTC
+through 23 December at 14:38 UTC to GitHub job IDs, attempts and runners.
+All 695 IDs matched. Exclude failures, cancellations and compatibility
+builds. The remaining 306 successful Unity 6000.6.0f1 jobs used selected
+modes. This sample includes different triggers and mode selections.
+It cannot compare identical work on the two machines.
+
+| Job phase | Median seconds | 95th percentile seconds |
+| --- | ---: | ---: |
+| GitHub creation to start | 293 | 3,182 |
+| Lock acquire step | 5 | 7 |
+| Run Unity modes concurrently | 423.5 | 1,206 |
+| License return and lock release | 8 | 11 |
+| Job start to completion | 519.5 | 1,329 |
+| GitHub creation to completion | 1,029 | 4,047 |
+
+Use the job and step timestamps in whole seconds. For each column, sort
+the sample separately. Use the mean of the middle two observations for
+the median and rank 291 for the 95th percentile. The phases overlap the
+totals. Creation to start can include GitHub delays besides contention.
+
+Only 59 jobs completed within eight minutes of creation. Even from start,
+only 149 finished in under eight minutes. Subtracting the entire acquire
+step from execution would raise that count to 150. Faster recovery matters
+to stranded jobs. It cannot by itself meet the target in
+[unity-helpers #1190](https://github.com/Ambiguous-Interactive/unity-helpers/issues/1190).
+Keep normal Windows routing load-balanced.
+
 ## Decision and checks
 
 The first queue write already uses a token with write access to this
@@ -49,7 +79,8 @@ An accepted dispatch does not prove that a scan ran.
   exercise both sides of the expiry boundary. The README now distinguishes
   the dispatch from operations that retry authentication failures.
 - Promote the retry test rule to the validation skill. Add the request
-  limits and authority boundary to the lifecycle reference. No schema, permission, cooldown, seat or runner change is needed.
+  limits and authority boundary to the lifecycle reference. No schema,
+  permission, cooldown, seat or runner change is needed.
   An old pin cannot send requests. Reverting the trigger leaves cron in place.
 
 ## Remaining assignment problem
