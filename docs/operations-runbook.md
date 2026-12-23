@@ -546,9 +546,10 @@ suite, read the run's release `peer-timeline` evidence:
 
 - `status=ok` means the bounded replay observed the session with no known gaps.
 - `status=partial` means no session snapshot was observed or the replay
-  had gaps or truncation. Missing events do not prove inactivity.
-- `status=unavailable` means the history could not be read.
-- `status=not-applicable` means the run never held a session.
+  had gaps or truncation. For example, clock skew can put the opening
+  outside the selected commits. Missing events do not prove inactivity.
+- `status=unavailable` means the admission time or history was unreadable.
+- `status=not-applicable` means this release observed no held session.
 
 A `peer-returned` event means a holder left the lock. A reaper can
 also remove a holder. Check the other job's cleanup verdict and step
@@ -563,11 +564,20 @@ Match the job by runner and cleanup record. Compare `recordedAt` and
 `beforeAdmissionMs` with the new job's own return-at-start, activation
 and first error.
 
-The action checks up to two earlier commits in the five-minute clock
-buffer. A pruned cooldown, a busy history or ambiguous evidence can leave
-the record absent. This means unknown. Lock times do not establish when
-Unity processed a return or why it revoked a license. Use licensing
-service evidence for that conclusion. Keep raw logs private.
+The action checks the two nearest earlier commits in a five-minute
+clock buffer, if available. It can reuse the release write when the
+commit appears once in the session and the path and Git blob match.
+If that saves a read and the session has no gaps, the action can use
+the saved read to check a third earlier commit. This attempt uses a
+cached credential with no retry. It has at most one second within
+the existing 30-second budget. A failure here leaves earlier cleanup
+unknown. It cannot change the session events or their status.
+
+A pruned cooldown, a busy history or ambiguous evidence can also leave
+the record absent. Check for conflicting owners or timestamps that
+disagree with the commit order. Lock times do not establish when Unity processed a
+return or why it revoked a license. Use licensing service evidence
+for that conclusion. Keep raw logs private.
 
 Do not read release-leg log lines as failure evidence. `Lock is held by ...;
 this run is ...` reports the remaining holder. `Removed lock ownership ...;

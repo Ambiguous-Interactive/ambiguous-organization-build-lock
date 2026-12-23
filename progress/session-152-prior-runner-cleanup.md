@@ -41,7 +41,7 @@ or when Unity processed either request.
   Keep the current seat limit, cooldown and cleanup policy. Use the next
   revocation and licensing service evidence to test the cause.
 - Keep the evidence fields in the release manifest and runbook. They
-  change no verdict or admission. No further agent rule is needed.
+  change no verdict or admission.
 
 ## Independent review
 
@@ -79,3 +79,65 @@ only `mode-controller.log` entries in memory. None of 477 entries in
 job has no retained archive. Some archives include earlier attempts.
 The entries are evidence sources, not independent incidents. No editor
 logs or license data are part of this record.
+
+## History cost and coverage
+
+The two earlier reads can miss a short cooldown when other jobs update
+the queue. Reading a third earlier commit on every replay added 3,899
+requests in a local trial. Instead, verify the release response against
+the submitted Git blob and path. Require its exact commit once in the
+listing. Reuse the submitted bytes at that commit only. If this saves a
+session read, try one older commit when evidence is still missing.
+Keep the same deadline. Do not refresh credentials or retry this read.
+
+Use first-parent history for the lock file through
+`a6bb85bc5dbdce0c4adc0b8185ad2661470105f5` on 23 December at 19:38 UTC.
+Include five hours of history before 22 November at 00:00 UTC.
+Replay the 14,999 commits in order. Track each admission and its previous
+holder on that runner. Match each removal to a cleanup reservation.
+Use Git's actual object IDs and committed bytes to simulate successful
+write responses. Return up to 100 commits per listing at each release.
+Compare results with and without a write response.
+
+- Of 6,372 admissions, 6,371 ended. Exclude the 17 without confirmed
+  cleanup from the replay. Of 6,354 sessions, 5,644 had an eligible
+  earlier cleanup. Require a different holder, a confirmed cooldown
+  within five minutes and expiry by admission.
+- The action matched 5,454 of these, up from 4,804. It gave no wrong
+  run, attempt, time or interval. All peer events and statuses matched.
+  Of the 190 unknowns, 180 needed an older commit. Seven had partial
+  history and three had state timestamps that went backwards.
+- Simulated requests fell from 41,219 to 35,787. No session used more.
+  This experiment assumes GitHub returns a verifiable write response
+  and lists that commit. It does not measure live latency or API savings.
+- Tests first failed on missed history, retries, late responses and
+  invalid commit metadata. All 121 focused tests passed after the fixes.
+  Check the UTF-8 blob against `git hash-object`. Preserve the original
+  reads on an unverified write. Prevent an optional failure from changing
+  the session events or their status.
+- Promote the evidence and read limits to the lifecycle invariants.
+  Keep the measured counts here. They depend on workload and retention.
+
+## Review of the wider replay
+
+Separate reviewers reproduced an early cooldown removal, an owner change
+and backdated history. Each could give an incorrect earlier report.
+Require a consistent source holder when seen. Check the commit order
+before using the selected snapshots as earlier evidence. Do not infer a
+cleanup when a cooldown disappears before expiry.
+
+Clock skew also let a missed session opening look empty. The optional
+read could then see an in-session peer. Mark this coverage partial
+from the baseline reads. Leave this status independent of the optional
+read. Reject unreadable snapshots as gaps and keep legacy single-holder
+history. Tests also reproduced a release summary error after a successful
+write. Validate scalar evidence and render the admission time and reason
+as plain text in the summary.
+
+All 146 focused tests passed after independent remediation. The original
+36 handoffs and the wider replay retained the counts above.
+
+A further review found that a missing admission time looked like no
+session. Cover the initial read, a conflict and an ambiguous write.
+Keep the release outcome and show unavailable history without a commit
+lookup. All 155 focused tests passed after this fix.

@@ -407,8 +407,9 @@ After recording release, the action publishes a redacted `peer-timeline`
 output and a job summary. The `events` array covers the held session.
 It lists observed holders, reservations and global incidents.
 `peer-returned` means a holder disappeared from lock state. Check the
-cleanup evidence separately. A release without a session reports
-`not-applicable`. An unreadable history reports `unavailable`.
+cleanup evidence separately. If release observed no held session, it
+reports `not-applicable`. An unreadable admission time or history
+reports `unavailable`.
 An empty or incomplete replay reports `partial`.
 
 The optional `priorRunnerCleanup` object describes an earlier confirmed
@@ -419,8 +420,10 @@ by runner and cleanup record. `recordedAt` is the lock report time.
 These times cannot prove when Unity changed a seat. Missing evidence
 means unknown.
 
-The action uses only the history it already reads. It publishes no logs.
-This diagnostic never changes the release outcome.
+The action keeps the same read limit. When GitHub confirms the exact
+release commit and file, the action can reuse the written state.
+It can then check one more earlier commit for cleanup evidence.
+It publishes no logs. This diagnostic never changes the release outcome.
 
 Explicit release checks the exact logical `holderId`. In schema 3, a
 monotonic run-attempt fence prevents a late older attempt from deleting a newer

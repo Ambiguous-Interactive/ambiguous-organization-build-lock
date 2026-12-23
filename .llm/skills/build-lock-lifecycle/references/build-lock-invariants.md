@@ -85,6 +85,12 @@
 - Pull-request admission remains bound to the event head while queued and
   immediately before licensed work.
 - Diagnostics and outputs identify safe next actions without exposing secrets.
+  Separate earlier same-runner cleanup from session events. Match the
+  licensed admission across retries, even when a fallback job releases.
+  Lock times alone cannot establish a license revocation cause.
+  Keep history reads within the original time and request limits.
+  Reuse submitted state only at its confirmed commit and file blob.
+  See `test/build-lock-cleanup-context.test.js`.
 
 Use the current action tests and operational runbook for detailed schema and
 result-code behavior; this file is an invariant map, not a duplicate contract.
