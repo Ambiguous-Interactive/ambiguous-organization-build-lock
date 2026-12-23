@@ -628,20 +628,53 @@ assignment before any workflow step. The first step checks the registered
 name and the computer name before checkout. The script checks them again
 before reading any files. This job uses no Unity license.
 
-The workflow pins a short-lived public encryption certificate. The private
-key stays with the operator. The artifact contains one CMS message and
-expires after one day. Confirm the run, attempt, SHA and artifact digest
-before local decryption. Never put a key, hook, account name or decrypted
-report in an issue, log or commit.
+The pinned encryption certificate expires on 2026-12-26 16:25:19 UTC.
+After expiry, the Windows step fails before inspection. It reports a
+generic error about the target, permissions and certificate. If another
+inspection is necessary, generate a new document encryption certificate.
+Keep the private key with the operator. In one protected review, update
+`tools/workflows/watchdog-recipient.b64`, the SHA-256 digest of the DER
+certificate in `Assert-Inspection` in `tools/workflows/inspect-watchdog.ps1`,
+and the expiry here. Dispatch only after the update merges.
+
+The artifact contains one CMS message and expires after one day.
+Confirm the run, attempt, SHA and artifact digest before local decryption.
+Never put a key, hook, account name or decrypted report in an issue, log
+or commit.
 
 The report identifies the script by SHA-256 and includes a sanitized token
 sequence. The scanner hides numbers, comments and arbitrary strings.
 It keeps fixed names in recognized commands and file arguments.
 Treat that sequence as diagnostic evidence only. `unsupported`
 means the script was readable but the scan could not safely summarize it.
-`unavailable` means the tool could not read a permitted file. Service and
-runner accounts appear only as categories. Binary hashes identify files at
-fixed locations. They do not prove which build executed during a past job.
+For a hook, `unavailable` means the tool could not read the permitted file.
+For a service account, it means the service query failed or returned no
+account. A partial report can still upload. Check each field separately.
+Service and runner accounts appear only as categories. Binary hashes
+identify files at fixed locations. They cannot prove which build ran
+during a past job.
+
+The owner also approved a read-only search for the custom maintenance
+task. Check watchdog references first. Next, check runner or Docker
+maintenance tasks and other custom tasks with a matching schedule.
+The time filter covers 00:45 through 02:15 Pacific on Sundays from
+1 November through 20 December 2026. It checks daily, weekly and timed
+starts, including supported repetitions. The clock shows the first
+matching time on the most recent matching Sunday. An explicit reference
+can appear without a matching schedule. Unsupported triggers, longer
+calendar repetitions and random delays can make the inventory partial.
+
+Identify a task locally by the SHA-256 digest of its exact UTF-8 task
+path and name. The report omits names, command lines and event messages.
+It gives account and action categories.
+
+Check the last and next run times and compare UTC start and completion
+events with the failed jobs. The search considers the first 1,000
+tasks. It reads at most 129 events per task for up to 12 candidates.
+It keeps early Sunday events and two other affected mornings.
+`partial` indicates a limit or incomplete read.
+`unavailable` can mean a log is off, empty or inaccessible. A schedule
+match cannot establish that a task ran or held a mutex.
 
 ## Operator quick reference
 

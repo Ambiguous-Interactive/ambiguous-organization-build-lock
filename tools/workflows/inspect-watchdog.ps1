@@ -2,6 +2,7 @@
 # One protected, manual inspection. Never invoke or import the installed hook.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'read-watchdog-schedule.ps1')
 
 function Assert-RegularPath([string]$Path) {
     $parent = [IO.Path]::GetDirectoryName($Path)
@@ -190,18 +191,21 @@ function Get-RedactedScript([byte[]]$Bytes) {
         $encoding = [Text.UnicodeEncoding]::new($false, $true, $true)
     }
     $source = $encoding.GetString($bytes).TrimStart([char]0xfeff)
+    # Check before scanning. A string or path token could absorb these
+    # delimiters. U+201A and U+201E fall outside the Pi and Pf classes.
+    if ($source -match '[\p{Pi}\p{Pf}\u201a\u201e\x00]') { throw 'Unsupported hook text.' }
     # The PowerShell parser can open files for "using module". Scan text
     # only. This summary does not validate or evaluate PowerShell syntax.
     $pattern = @'
 (?ix)
-  (?<skip> [\t\f\v ]+ | \#[^\r\n]* | \x60 \r?\n )
-| (?<comment> <\# [\s\S]*? \#> )
+  (?<skip> [\t\f\v ]+ | \x60 \r?\n )
+| (?<comment> \#[^\r\n]* | <\# [\s\S]*? \#> )
 | (?<newline> \r\n? | \n )
 | (?<quoted> '(?: '' | [^'] )*' | "(?: "" | \x60[\s\S] | [^"\x60] )*" )
-| (?<unsupported> <\# | @["'] | ["'] | \p{Pi} | \p{Pf} | \x00 )
+| (?<unsupported> <\# | @["'] | ["'] )
 | (?<variable> \$(?: \{ [^}\r\n]+ \} | [\w?:]+ ) )
 | (?<type> \[ [a-z][\w.]* \] )
-| (?: [a-z]: | \w+ ) \\ [^\s"'()\[\]{},;\x60|&]+
+| (?: [a-z]: | \w+ ) \\ [^\s"'()\[\]{},;\x60|&$]+
 | (?: --? )? [\w][\w-]* (?: \.(?:exe|dll|ps1) )?
 | @[({] | \$\( | \|\| | && | :: | \+= | \+\+ | --
 | .
@@ -211,7 +215,7 @@ function Get-RedactedScript([byte[]]$Bytes) {
     # Match unquoted syntax in context. Never allow numeric values. A PIN
     # can look like a timeout. Emit dictionary constants, never token text.
     $syntax = Get-CanonicalWords @'
-( ) [ ] { } @{} @{ @( $() $( & | || && . , ; : :: = ! + - / * += ++ -- -eq -ne -gt -ge -lt -le -not -and -or -in -match
+( ) [ ] { } @{} @{ @( & | || && . , ; : :: = ! + - / * += ++ -- -eq -ne -gt -ge -lt -le -not -and -or -in -match
 $LASTEXITCODE $true $false $null $args $PSScriptRoot $ErrorActionPreference $env:RUNNER_NAME $env:GITHUB_JOB $env:GITHUB_RUN_ID
 '@
     $parameters = Get-CanonicalWords @'
@@ -243,7 +247,7 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
 '@
     $binaries = Get-CanonicalWords 'DockerRunnerWatchdog.exe DockerRunnerWatchdog.dll'
     $aliases = @{}
-    $pairs = @{ '(' = ')'; '@(' = ')'; '$(' = ')'; '[' = ']'; '{' = '}'; '@{' = '}' }
+    $pairs = @{ '(' = ')'; '@(' = ')'; '[' = ']'; '{' = '}'; '@{' = '}' }
     $expected = [Collections.Generic.Stack[string]]::new()
     $script = [Text.StringBuilder]::new()
     $count = 0
@@ -260,8 +264,28 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
             $token.Value -notmatch '\A\x60\r?\n\z') { throw 'Unsupported hook text.' }
         if ($token.Groups['skip'].Success) { continue }
         if ($token.Groups['comment'].Success) {
-            if ($token.Value.IndexOf('<#', 2, [StringComparison]::Ordinal) -ge 0) { throw 'Unsupported hook text.' }
+            # A hash inside a bare argument does not start a comment.
+            if ($token.Index -gt 0 -and $source[$token.Index - 1] -notmatch '[ \t\r\n;]') {
+                throw 'Unsupported hook text.'
+            }
+            if ($token.Value.StartsWith('<#') -and $token.Value.IndexOf('<#', 2, [StringComparison]::Ordinal) -ge 0) {
+                throw 'Unsupported hook text.'
+            }
             continue
+        }
+        # A stop-parsing marker can turn the rest of the line into data.
+        # Include the two preceding characters if the scanner split it.
+        if (!$token.Groups['quoted'].Success -and $token.Value.Contains('%')) {
+            $start = [Math]::Max(0, $token.Index - 2)
+            $length = $token.Index + $token.Length - $start
+            if ($source.IndexOf('--%', $start, $length, [StringComparison]::Ordinal) -ge 0) {
+                throw 'Unsupported hook text.'
+            }
+        }
+        # Bare paths must leave the dollar sign for the scanner. Never
+        # summarize a command embedded in an unquoted argument.
+        if (!$token.Groups['quoted'].Success -and ($token.Value.Contains('#') -or $token.Value.Contains('$('))) {
+            throw 'Unsupported hook text.'
         }
         if (++$count -gt 8192 -or $token.Groups['unsupported'].Success) { throw 'Unsupported hook text.' }
         if ($token.Groups['newline'].Success) {
@@ -275,8 +299,9 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
         if ($token.Groups['quoted'].Success) {
             $quote = if ($value[0] -eq "'") { "'" } else { '"' }
             $value = $value.Substring(1, $value.Length - 2)
-            # Refuse subexpressions that could hide the end of the string.
-            if ($quote -eq '"' -and ($value -replace '\$\([^()]*\)', '').Contains('$(')) {
+            # Only a single plain variable may appear inside an expandable
+            # string's subexpression. Other forms can execute hidden code.
+            if ($quote -eq '"' -and ($value -creplace '\$\(\$[A-Za-z_][A-Za-z_0-9]*\)', '').Contains('$(')) {
                 throw 'Unsupported hook text.'
             }
         } elseif ($pairs.ContainsKey($value)) {
@@ -285,7 +310,7 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
         } elseif ($value -in ')', ']', '}') {
             if (!$expected.Count -or $expected.Pop() -ne $value) { throw 'Unbalanced hook text.' }
         }
-        $statementStart = $previous -in '', ';', '|', '||', '&&', '{', '}', '(', '@(', '$(', '&'
+        $statementStart = $previous -in '', ';', '|', '||', '&&', '{', '}', '(', '@(', '&'
         if ($statementStart) {
             $flags = $null
             $process = $false
@@ -354,7 +379,7 @@ function Protect-HookReport([string]$Recipient, [hashtable]$Report) {
             '1.3.6.1.4.1.311.80.1' -notin $cert.Extensions['2.5.29.37'].EnhancedKeyUsages.Value) {
             throw 'Invalid document encryption certificate.'
         }
-        $json = ConvertTo-Json -InputObject $Report -Depth 6 -Compress
+        $json = ConvertTo-Json -InputObject $Report -Depth 6 -Compress -WarningAction Stop
         return Protect-CmsMessage -To $cert -Content $json
     } finally {
         if ($rsa) { $rsa.Dispose() }
@@ -385,6 +410,8 @@ function Get-AccountClass([string]$Account) {
     switch ($Account) {
         'S-1-5-18'        { return 'system' }
         'LocalSystem'     { return 'system' }
+        'SYSTEM'          { return 'system' }
+        'NT AUTHORITY\SYSTEM' { return 'system' }
         'S-1-5-19'        { return 'local-service' }
         'NT AUTHORITY\LocalService' { return 'local-service' }
         'S-1-5-20'        { return 'network-service' }
@@ -394,13 +421,18 @@ function Get-AccountClass([string]$Account) {
     }
 }
 
+function Get-CurrentRunnerClass {
+    return Get-AccountClass ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+}
+
 function Get-WatchdogReport {
     $report = @{
         machine = $env:RUNNER_NAME
-        runnerAccount = Get-AccountClass ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        runnerAccount = Get-CurrentRunnerClass
         serviceAccount = 'unavailable'
         hook = 'unavailable'
         binaries = @()
+        maintenance = Get-MaintenanceReport
     }
     try {
         $report.hook = Read-CompletionScript 'C:\ProgramData\DockerRunnerWatchdog\hooks\post-job.ps1'

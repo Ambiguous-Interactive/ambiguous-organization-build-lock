@@ -3,9 +3,9 @@ const { spawnSync } = require("node:child_process");
 const path = require("node:path");
 const test = require("node:test");
 
-test("the watchdog report encrypts a sanitized script without invoking it", (t) => {
+function verifyPowerShellFixture(t, file) {
   const result = spawnSync("pwsh", [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-File", path.join(__dirname, "inspect-watchdog.ps1")
+    "-NoLogo", "-NoProfile", "-NonInteractive", "-File", path.join(__dirname, file)
   ], { encoding: "utf8", timeout: 30000 });
   if (result.error?.code === "ENOENT" && process.platform !== "win32" && !process.env.GITHUB_ACTIONS) {
     t.skip("The Windows CI job requires PowerShell 7.4 or later.");
@@ -14,6 +14,24 @@ test("the watchdog report encrypts a sanitized script without invoking it", (t) 
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), "");
+}
+
+test("the watchdog report encrypts a sanitized script without invoking it", (t) => {
+  verifyPowerShellFixture(t, "inspect-watchdog.ps1");
+});
+
+test("the schedule report limits task history and never exports raw data", (t) => {
+  verifyPowerShellFixture(t, "inspect-watchdog-schedule.ps1");
+});
+
+test("the documented expiry and pinned digest identify the same public certificate", () => {
+  const { X509Certificate } = require("node:crypto");
+  const read = (file) => require("node:fs").readFileSync(path.join(__dirname, "..", file), "utf8");
+  const cert = new X509Certificate(Buffer.from(read("tools/workflows/watchdog-recipient.b64"), "base64"));
+  const digest = cert.fingerprint256.replaceAll(":", "").toLowerCase();
+  const stamp = cert.validToDate.toISOString().replace("T", " ").replace(".000Z", " UTC");
+  assert.ok(read("tools/workflows/inspect-watchdog.ps1").includes(`-ne '${digest}'`));
+  assert.ok(read("docs/operations-runbook.md").includes(stamp));
 });
 
 test("watchdog preflight rejects unrelated hosts before publishing or selecting a label set", () => {

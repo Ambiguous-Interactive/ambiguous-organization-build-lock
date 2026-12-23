@@ -13,7 +13,20 @@ Those incidents cannot establish the cause of this timeout.
 The organization lock cannot release a Windows gate. No watchdog installer
 or source is present in this repository. The owner authorized read-only
 inspection on two machines, including an encrypted, sanitized script copy.
-No installation, service change, deliberate outage or lock repair is in scope.
+The owner also approved the schedule check. No installation, service
+change, deliberate outage or lock repair is in scope.
+
+## Maintenance timing
+
+A sample of 2,131 DAD jobs across six consumers covered 24 November
+through 23 December at 14:38 UTC. Three jobs ran across 01:00 Pacific
+on Sunday. All three had a 60-second completion gate timeout. Five jobs
+later in that hour passed the hook. Two ELI jobs crossed the same weekly
+boundary and passed. The owner confirmed custom maintenance on both hosts.
+
+This identifies a timing pattern. It does not identify the gate owner.
+Compare the scheduled task history with both successful and failed jobs.
+A missing event cannot exclude maintenance inside the service itself.
 
 ## Safety checks
 
@@ -51,6 +64,22 @@ No installation, service change, deliberate outage or lock repair is in scope.
   The Windows fixture checks that the open itself rejects a junction.
 - An escaped separator made an argument appear to start a command.
   An unsupported escape now leaves only the script digest.
+- A hash inside a bare word and two Unicode quotation marks hid an exit
+  path. Those inputs now yield a digest only. Tests retain the exit path
+  for ordinary comments and quoted hash signs. Review also reproduced a
+  hidden exit in an expandable string and a false exit after `--%`.
+  Refuse ambiguous subexpressions and unquoted stop-parsing markers.
+- The runbook omitted the certificate expiry and the account lookup
+  failure case. Check the documented expiry against the public certificate
+  and verify that the code pins its digest. Test expired keys.
+- A synthetic task warning exposed a name. Suppress lookup streams and
+  return only typed data. Prefer direct references before schedule matches
+  so the read limit cannot hide a watchdog behind unrelated timers.
+  Tests use synthetic tasks, service responses and events only.
+- The first time filter missed a 00:30 task that repeated at 01:00.
+  It included expired and future tasks. Check actual incident windows,
+  include the repeated hour on 1 November and mark unsupported schedules
+  as partial. An event is still needed to establish execution.
 - Local fixtures encrypt and recover synthetic evidence. They also check
   refusal of an unapproved key and a pre-existing output file.
 

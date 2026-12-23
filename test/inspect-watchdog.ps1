@@ -121,6 +121,76 @@ exit $local1 . ExitCode
 
     [IO.File]::WriteAllText($hook, 'Write-Output prefix`; exit')
     Assert-DigestOnly $hook
+    foreach ($text in @(
+        'DockerRunnerWatchdog.exe --% --argument private; exit 1'
+        'DockerRunnerWatchdog.exe C:\private\--% --argument private; exit 1'
+        'DockerRunnerWatchdog.exe prefix--% --argument private; exit 1'
+    )) {
+        [IO.File]::WriteAllText($hook, $text)
+        Assert-DigestOnly $hook
+    }
+    [IO.File]::WriteAllText($hook, @'
+Write-Host "--%" '--%' # --% exit 1
+exit $LASTEXITCODE
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if (($summary -replace '\s+', ' ').Trim() -cne @'
+Write-Host "<redacted>" '<redacted>' exit $LASTEXITCODE
+'@
+    ) { throw 'Keep literal stop-parsing markers opaque.' }
+    [IO.File]::WriteAllText($hook, @'
+# exit 1
+    # private
+Write-Host "a # b" 'a#b' # exit 1
+Write-Output data;# private
+exit $LASTEXITCODE
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if (($summary -replace '\s+', ' ').Trim() -cne @'
+Write-Host "<redacted>" '<redacted>' Write-Output <redacted> ; exit $LASTEXITCODE
+'@
+    ) { throw 'Keep the exit path after comments and quoted hash signs.' }
+    [IO.File]::WriteAllText($hook, @'
+Write-Host "private $($name) $($other_2)" '$(exit 1)' # $(exit 2)
+exit $LASTEXITCODE
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if (($summary -replace '\s+', ' ').Trim() -cne @'
+Write-Host "<redacted>" '<redacted>' exit $LASTEXITCODE
+'@
+    ) { throw 'Keep plain variable references and literal text private.' }
+    foreach ($text in @(
+        'Write-Host "$(exit 1)"; exit 0'
+        'Write-Host "$(DockerRunnerWatchdog.exe job-completed)"; exit 0'
+        'Write-Host "$($name) $(exit 1)"; exit 0'
+        'Write-Host "$($name; exit 1)"; exit 0'
+        'Write-Host "$($item.ExitCode)"; exit 0'
+        'Write-Host C:\private\$(exit 1)\item; exit 0'
+        'Write-Host prefix$(DockerRunnerWatchdog.exe job-completed); exit 0'
+        'Write-Host $(exit 1); exit 0'
+    )) {
+        [IO.File]::WriteAllText($hook, $text)
+        Assert-DigestOnly $hook
+    }
+    foreach ($text in @(
+        'Write-Output a#b; exit 1'
+        'Write-Output C:\a#b; exit 1'
+        'Write-Output a<#b; exit 1#>c'
+    )) {
+        [IO.File]::WriteAllText($hook, $text)
+        Assert-DigestOnly $hook
+    }
+    foreach ($quote in [char]0x201a, [char]0x201e, [char]0x2018, [char]0x201d) {
+        foreach ($text in @(
+            ('Write-Host ' + $quote + 'a # b' + $quote + '; exit 1')
+            ('Write-Host "a ' + $quote + ' # b"; exit 1')
+            ("Write-Output 'private" + $quote + "data'; exit 1")
+            ('Write-Output C:\a' + $quote + ' # b' + $quote + '; exit 1')
+        )) {
+            [IO.File]::WriteAllText($hook, $text)
+            Assert-DigestOnly $hook
+        }
+    }
     [IO.File]::WriteAllText($hook, @'
 Write-Output "private`; exit" 'private`| exit'
 & 'DockerRunnerWatchdog.exe' `
@@ -252,6 +322,17 @@ exit 0
     if ($copy.hook.sha256 -cne $unsupported.sha256 -or $copy.hook.script -cne 'unsupported') {
         throw 'The operator cannot identify a readable hook with unsupported text.'
     }
+    $schedule = @{ items = @(@{ clocks = @(@{ pacific = '01:00'; days = 1 }); events = @('100 2026-12-20T09:00:00Z') }) }
+    $encrypted = Protect-HookReport $public @{ maintenance = $schedule; hook = $parsed }
+    $copy = (Unprotect-CmsMessage -To $cert -Content $encrypted) | ConvertFrom-Json
+    if ($copy.maintenance.items[0].clocks[0].pacific -cne '01:00' -or
+        $copy.maintenance.items[0].events[0] -cne '100 2026-12-20T09:00:00Z') {
+        throw 'The operator cannot recover nested schedule details.'
+    }
+    $expired = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-2), [DateTimeOffset]::UtcNow.AddDays(-1))
+    try {
+        Assert-Refusal { Protect-HookReport ([Convert]::ToBase64String($expired.RawData)) $parsed } 'Invalid document encryption certificate.'
+    } finally { $expired.Dispose() }
     $output = Join-Path $root 'artifact.cms'
     Assert-Refusal { Save-EncryptedReport $output $source }
     Save-EncryptedReport $output $ciphertext
