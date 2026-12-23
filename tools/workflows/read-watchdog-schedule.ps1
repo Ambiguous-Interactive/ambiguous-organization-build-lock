@@ -149,8 +149,9 @@ function Get-WatchdogTaskTimes($Task, [string]$FullName, [string]$Match, [array]
     # expression characters even for the named data field.
     if ($FullName -cnotmatch '\A\\[a-zA-Z0-9 ._\\-]{1,240}\z') { return $item }
     try {
-        # Use one selector per window so events on other dates cannot
-        # consume the shared row limit. Get-WinEvent includes EndTime.
+        # Get-WinEvent parses the text of each bound in local time.
+        # Keep the UTC suffix and query through the next whole minute.
+        # Exclude that endpoint below, after the millisecond query.
         $windows = Get-IncidentWindows -History
         $provider = 'Microsoft-Windows-TaskScheduler'
         $ids = @(100, 102)
@@ -160,8 +161,8 @@ function Get-WatchdogTaskTimes($Task, [string]$FullName, [string]$Match, [array]
                 LogName = 'Microsoft-Windows-TaskScheduler/Operational'
                 TaskName = $FullName
                 Id = $ids
-                StartTime = $window.start.UtcDateTime
-                EndTime = $window.end.UtcDateTime.AddTicks(-1)
+                StartTime = $window.start.UtcDateTime.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+                EndTime = $window.end.UtcDateTime.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
             }
         }
         $rows = @(Get-WinEvent -FilterHashtable $filters -MaxEvents 129 -ErrorAction Stop)

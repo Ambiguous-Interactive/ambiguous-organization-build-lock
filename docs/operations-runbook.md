@@ -681,7 +681,9 @@ events with the failed jobs. The search considers the first 1,000
 tasks. It reads at most 129 events per task for up to 12 candidates.
 The query uses the Sunday windows above. It also covers 01:45 through
 02:30 Pacific on 28 November and 17 December. Other dates cannot consume
-the event limit. `partial` indicates a limit or incomplete read.
+the event limit. Use explicit UTC bounds for the event query. The
+report includes both occurrences of the repeated hour on 1 November
+when matching records exist. `partial` indicates a limit or incomplete read.
 `unavailable` can mean a log is off, empty or inaccessible. A schedule
 match cannot establish that a task ran or held a mutex.
 

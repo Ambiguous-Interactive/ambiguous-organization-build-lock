@@ -100,6 +100,12 @@ A missing event cannot exclude maintenance inside the service itself.
 - A busy task could use the event limit before local date filtering.
   Apply all ten incident windows in the scheduler log query.
   Check task, event type and time again before keeping a timestamp.
+- [PowerShell converts each time bound to text](https://github.com/PowerShell/PowerShell/blob/v7.4.0/src/Microsoft.PowerShell.Commands.Diagnostics/GetEventCommand.cs#L1278-L1350)
+  before it parses the value and converts it to UTC. A bare date lost its
+  zone in a Pacific test. The query used 16:45 UTC instead of 08:45 UTC.
+  Pass UTC text with an explicit zone. Keep the exact end in the query
+  and exclude it in the final check. Subtracting one tick could lose
+  matching events when the query rounded down.
 - A dot-relative invocation lost the executable and verb. Test it in
   command and data positions. Two built-in service accounts also have
   spaced names. Classify those names with their compact forms.

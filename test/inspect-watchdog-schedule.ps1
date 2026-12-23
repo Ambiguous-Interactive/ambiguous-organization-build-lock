@@ -46,21 +46,35 @@ function Get-ScheduledTaskInfo($InputObject) {
     }
 }
 $script:history = @()
+function Convert-WinEventTime($Value) {
+    # Get-WinEvent converts each bound to text, parses it in local time,
+    # then writes the UTC result to the query with millisecond precision.
+    $utc = [datetime]::Parse($Value.ToString(), [Globalization.CultureInfo]::CurrentCulture).ToUniversalTime()
+    $ticks = $utc.Ticks - ($utc.Ticks % [timespan]::TicksPerMillisecond)
+    return [datetime]::new($ticks, [DateTimeKind]::Utc)
+}
+
 function Get-WinEvent([hashtable[]]$FilterHashtable, $MaxEvents) {
     $script:queries += ,$FilterHashtable
     if ($MaxEvents -ne 129) { throw 'Wrong event budget.' }
     $taskName = $FilterHashtable[0].TaskName
     if ($script:history.Count) {
+        $bounds = foreach ($selector in $FilterHashtable) {
+            @{
+                StartTime = Convert-WinEventTime $selector.StartTime
+                EndTime = Convert-WinEventTime $selector.EndTime
+            }
+        }
         # Match any selector before applying the per-task row limit.
         $sent = 0
         foreach ($instant in $script:history) {
-            if (!$FilterHashtable.Where({ $instant -ge $_.StartTime -and $instant -le $_.EndTime }, 'First').Count) {
+            if (!$bounds.Where({ $instant -ge $_.StartTime -and $instant -le $_.EndTime }, 'First').Count) {
                 continue
             }
             [pscustomobject]@{
                 ProviderName = 'Microsoft-Windows-TaskScheduler'
                 Id = 100
-                TimeCreated = $instant
+                TimeCreated = $instant.ToLocalTime()
                 Properties = @([pscustomobject]@{ Value = $taskName })
             }
             if (++$sent -eq $MaxEvents) { return }
@@ -107,15 +121,15 @@ foreach ($selectors in $script:queries) {
             ($query.Id -join ',') -cne '100,102' -or
             $query.TaskName -cne $selectors[0].TaskName -or
             $query.TaskName -cnotin '\private maintenance', '\private Sunday', '\private daily' -or
-            $query.StartTime.Kind -ne 'Utc' -or $query.EndTime.Kind -ne 'Utc') { throw 'Wrong task history scope.' }
-        $date = $query.StartTime.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+            $query.StartTime -isnot [string] -or $query.EndTime -isnot [string]) { throw 'Wrong task history scope.' }
+        $date = $query.StartTime.Substring(0, 10)
         if ($date -notin $remaining) { throw 'Unexpected or repeated query date.' }
         $remaining = $remaining.Where({ $_ -ne $date })
         $first, $until = if ($date -in $otherDates) { '09:45', '10:31' }
             elseif ($date -eq '2026-11-01') { '07:45', '10:16' }
             else { '08:45', '10:16' }
-        if ($query.StartTime -ne ([datetimeoffset]"$($date)T$($first):00Z").UtcDateTime -or
-            $query.EndTime.AddTicks(1) -ne ([datetimeoffset]"$($date)T$($until):00Z").UtcDateTime) {
+        if ($query.StartTime -cne "$($date)T$($first):00.0000000Z" -or
+            $query.EndTime -cne "$($date)T$($until):00.0000000Z") {
             throw 'Incorrect UTC limits on a task history query.'
         }
     }
@@ -128,17 +142,33 @@ if ($report.items[0].match -cne 'watchdog' -or $report.items[1].match -cne 'sche
     $report.items[0].events.Count -ne 2 -or $json -match '09:40:00') { throw 'Unexpected task evidence.' }
 
 # A busy Wednesday must not crowd out either 01:00 hour on November 1.
+# Keep the last tick of the window but reject its exclusive end.
 $script:inputTasks = @($sunday)
 $script:queries = @()
 $wanted = @(
+    '2026-12-20T10:15:59.9999999Z',
     '2026-12-20T09:51:00Z', '2026-12-20T09:07:00Z', '2026-12-20T09:00:00Z',
     '2026-12-17T10:15:00Z', '2026-11-28T10:15:00Z', '2026-11-01T09:00:00Z', '2026-11-01T08:00:00Z'
 ) | ForEach-Object { ([datetimeoffset]$_).UtcDateTime }
-$script:history = @(([datetimeoffset]'2026-12-23T09:00:00Z').UtcDateTime) * 130 + $wanted
-$report = Get-MaintenanceReport
+$end = ([datetimeoffset]'2026-12-20T10:16:00Z').UtcDateTime
+$script:history = @(([datetimeoffset]'2026-12-23T09:00:00Z').UtcDateTime) * 130 + @($end) + $wanted
+$originalZone = $env:TZ
+try {
+    if ($IsLinux) {
+        $env:TZ = 'America/Los_Angeles'
+        [TimeZoneInfo]::ClearCachedData()
+        if ($end.ToLocalTime().Hour -ne 2) { throw 'Expected Pacific time in the event fixture.' }
+    }
+    $report = Get-MaintenanceReport
+} finally {
+    if ($IsLinux) {
+        $env:TZ = $originalZone
+        [TimeZoneInfo]::ClearCachedData()
+    }
+}
 $expected = $wanted | ForEach-Object { "100 $($_.ToString('o'))" }
 if ($script:queries.Count -ne 1 -or $report.items[0].history -cne 'observed' -or
-    ($report.items[0].events -join ',') -cne ($expected -join ',')) { throw 'Lost incident rows to unrelated events.' }
+    ($report.items[0].events -join ',') -cne ($expected -join ',')) { throw 'Incorrect incident times or limits.' }
 
 $script:history = @($wanted[0]) * 100 + @($wanted[-1]) * 30
 $report = Get-MaintenanceReport
