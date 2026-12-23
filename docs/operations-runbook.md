@@ -608,6 +608,85 @@ coherent, and the lock has no residual quarantine or incident. Then run the
 organization enrollment audit. Use those results in the separate reviewed
 authorization before any consumer adopts the native workflow.
 
+## Windows completion hook
+
+A failure in `C:\ProgramData\DockerRunnerWatchdog\hooks\post-job.ps1`
+can occur after the Unity steps finish. Check the license evidence and
+exact lock release separately. A hook failure still fails the job. Leave
+Windows services, gates and permissions to the runner administrator.
+
+For #425, the owner authorized read-only inspection on DAD-MACHINE
+and ELI-MACHINE. Use **Inspect the Windows runner completion hook** only on
+protected `main`. Supply the reviewed SHA and target. The owner account
+must dispatch the run and any rerun. Confirm the registration freeze.
+Keep registrations, group membership and labels fixed from dispatch
+through completion. Reconfirm that condition before any rerun.
+Defer the inspection during changes. A preflight cannot freeze the group.
+
+The hosted job checks the exact ref and confirmation before checkout.
+It checks the whole default organization group. It rejects unexpected
+Windows hosts, Windows labels on other hosts and unknown platforms.
+Only a Linux or macOS runner with its own platform label can share the
+group with the approved pair. The job requires that same group and all
+[requested labels](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/use-in-a-workflow).
+Use `Windows-pool` only when either approved host is acceptable.
+Normal [runner hooks](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts) can run on
+assignment before any workflow step. The first step checks the registered
+name and the computer name before checkout. The script checks them again
+before reading any files. This job uses no Unity license.
+
+The pinned encryption certificate expires on 2026-12-26 16:25:19 UTC.
+After expiry, the Windows step fails before inspection. It reports a
+generic error about the target, permissions and certificate. If another
+inspection is necessary, generate a new document encryption certificate.
+Keep the private key with the operator. In one protected review, update
+`tools/workflows/watchdog-recipient.b64`, the SHA-256 digest of the DER
+certificate in `Assert-Inspection` in `tools/workflows/inspect-watchdog.ps1`,
+and the expiry here. Dispatch only after the update merges.
+
+The artifact contains one CMS message and expires after one day.
+Confirm the run, attempt, SHA and artifact digest before local decryption.
+Never put a key, hook, account name or decrypted report in an issue, log
+or commit.
+
+The report identifies the script by SHA-256 and includes a sanitized token
+sequence. The scanner hides numbers, comments and arbitrary strings.
+It keeps fixed names in recognized commands and file arguments.
+Treat that sequence as diagnostic evidence only. `unsupported`
+means the script was readable but the scan could not safely summarize it.
+This can include a valid multiline argument list or split expression.
+For a hook, `unavailable` means the tool could not read the permitted file.
+For a service account, it means the service query failed or returned no
+account. A partial report can still upload. Check each field separately.
+Service and runner accounts appear only as categories. Binary hashes
+identify files at fixed locations. They cannot prove which build ran
+during a past job.
+
+The owner also approved a read-only search for the custom maintenance
+task. Check watchdog references first. Next, check runner or Docker
+maintenance tasks and other custom tasks with a matching schedule.
+The time filter covers 00:45 through 02:15 Pacific on Sundays from
+1 November through 20 December 2026. It checks daily, weekly and timed
+starts, including supported repetitions. The clock shows the first
+matching time on the most recent matching Sunday. An explicit reference
+can appear without a matching schedule. Unsupported triggers, longer
+calendar repetitions and random delays can make the inventory partial.
+
+Identify a task locally by the SHA-256 digest of its exact UTF-8 task
+path and name. The report omits names, command lines and event messages.
+It gives account and action categories.
+
+Check the last and next run times and compare UTC start and completion
+events with the failed jobs. The search considers the first 1,000
+tasks. It reads at most 129 events per task for up to 12 candidates.
+The query uses the Sunday windows above. It also covers 01:45 through
+02:30 Pacific on 28 November and 17 December. Other dates cannot consume
+the event limit. Use explicit UTC bounds for the event query. The
+report includes both occurrences of the repeated hour on 1 November
+when matching records exist. `partial` indicates a limit or incomplete read.
+`unavailable` can mean a log is off, empty or inaccessible. A schedule
+match cannot establish that a task ran or held a mutex.
+
 ## Operator quick reference
 
 | State | Capacity effect | Required response |

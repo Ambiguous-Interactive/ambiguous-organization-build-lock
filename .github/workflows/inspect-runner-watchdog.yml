@@ -1,0 +1,79 @@
+name: Inspect the Windows runner completion hook
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected-head-sha:
+        description: Full reviewed build-lock main commit SHA
+        required: true
+        type: string
+      runner-registration-freeze:
+        description: I confirm runner registrations, group membership and labels will stay fixed until completion
+        type: boolean
+        required: true
+        default: false
+      target:
+        description: Select the runner or either approved machine in the Windows pool
+        required: true
+        type: choice
+        options:
+          - ELI-MACHINE
+          - DAD-MACHINE
+          - Windows-pool
+
+permissions:
+  contents: read
+
+jobs:
+  runner-preflight:
+    if: github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.expected-head-sha && github.actor_id == '1045249' && github.actor == github.triggering_actor
+    runs-on: ubuntu-latest
+    outputs:
+      labels: ${{ steps.check.outputs.labels }}
+    timeout-minutes: 5
+    steps:
+      - name: Require the exact main ref and stable runner set before checkout
+        env:
+          FROZEN: ${{ inputs.runner-registration-freeze }}
+        run: test "$GITHUB_REF" = refs/heads/main && test "$FROZEN" = true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Verify the approved runner set
+        id: check
+        run: node .github/dist/watchdog-runners.js
+        env:
+          TARGET: ${{ inputs.target }}
+          BUILD_LOCK_READER_APP_ID: ${{ secrets.BUILD_LOCK_READER_APP_ID }}
+          BUILD_LOCK_READER_APP_PRIVATE_KEY: ${{ secrets.BUILD_LOCK_READER_APP_PRIVATE_KEY }}
+
+  inspect:
+    needs: runner-preflight
+    if: github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.expected-head-sha && github.actor_id == '1045249' && github.actor == github.triggering_actor
+    runs-on:
+      group: org/default
+      labels: ${{ fromJSON(needs.runner-preflight.outputs.labels) }}
+    timeout-minutes: 5
+    steps:
+      - name: Verify the assigned machine before checkout
+        shell: pwsh
+        env:
+          TARGET: ${{ inputs.target }}
+        run: if ($env:RUNNER_NAME -cnotin 'DAD-MACHINE','ELI-MACHINE' -or [Environment]::MachineName -cne $env:RUNNER_NAME -or $env:TARGET -cnotin 'Windows-pool',$env:RUNNER_NAME) { throw 'Unexpected host.' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Encrypt a sanitized copy of the completion hook
+        shell: pwsh
+        run: ./tools/workflows/inspect-watchdog.ps1
+        env:
+          TARGET: ${{ inputs.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: watchdog-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/watchdog-${{ github.run_id }}-${{ github.run_attempt }}.cms
+          retention-days: 1
+          if-no-files-found: error
