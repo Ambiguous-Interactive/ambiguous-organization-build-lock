@@ -9,8 +9,9 @@ Open work only. Maintenance rules: [task-driven development](.llm/skills/task-dr
 - Enrollment drift (#113): address the reported DxAudio, DxMessaging, and
   DxTerminal workflow findings one consumer at a time. Eight expired
   unity-builder and unity-helpers exceptions await an owner re-review.
-- Runner completion diagnostics (#425): locate the administrator-owned
-  watchdog source and identify the installed build. Validate in DxMessaging.
+- Runner completion diagnostics (#425): inspect the installed watchdog on
+  the approved Windows runners. Remove the temporary workflow after use.
+  Test the administrator-owned timeout diagnostics in a consumer job.
 - Seat attribution (#223): use Unity portal evidence to determine whether peer
   activation can invalidate an incumbent seat.
 - Shared-seat capacity (#83): prove independent returnable identities and both

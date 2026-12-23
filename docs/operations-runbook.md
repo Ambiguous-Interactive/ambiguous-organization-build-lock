@@ -608,6 +608,34 @@ coherent, and the lock has no residual quarantine or incident. Then run the
 organization enrollment audit. Use those results in the separate reviewed
 authorization before any consumer adopts the native workflow.
 
+## Windows completion hook
+
+A failure in `C:\ProgramData\DockerRunnerWatchdog\hooks\post-job.ps1`
+can occur after the Unity steps finish. Check the license evidence and
+exact lock release separately. A hook failure still fails the job. Leave
+Windows services, gates and permissions to the runner administrator.
+
+For #425, the owner authorized read-only inspection on DAD-MACHINE
+and ELI-MACHINE. Use **Inspect the Windows runner completion hook** only on
+protected `main`. Supply the reviewed SHA and target. The owner account
+must dispatch the run and any rerun. The hosted job checks the selected
+labels before it schedules any Windows job. Use `Windows-pool` only when
+either approved host is acceptable. The script checks both identities.
+Normal runner hooks still run on the job. It uses no Unity license.
+
+The workflow pins a short-lived public encryption certificate. The private
+key stays with the operator. The artifact contains one CMS message and
+expires after one day. Confirm the run, attempt, SHA and artifact digest
+before local decryption. Never put a key, hook, account name or decrypted
+report in an issue, log or commit.
+
+The report identifies the script by SHA-256 and includes a sanitized token
+sequence. Treat that sequence as diagnostic evidence only. `unsupported`
+means the script was readable but the scan could not safely summarize it.
+`unavailable` means the tool could not read a permitted file. Service and
+runner accounts appear only as categories. Binary hashes identify files at
+fixed locations. They do not prove which build executed during a past job.
+
 ## Operator quick reference
 
 | State | Capacity effect | Required response |

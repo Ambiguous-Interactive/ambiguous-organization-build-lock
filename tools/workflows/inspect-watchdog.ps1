@@ -1,0 +1,311 @@
+#Requires -Version 7.4
+# One protected, manual inspection. Never invoke or import the installed hook.
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Assert-RegularPath([string]$Path) {
+    $parent = [IO.Path]::GetDirectoryName($Path)
+    if ($parent) { Assert-RegularPath $parent }
+    if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Linked file or directory.'
+    }
+}
+
+function Test-InspectionHandle([IO.FileStream]$File, [string]$Path) {
+    if (!$IsWindows) {
+        # Only synthetic fixtures run outside Windows.
+        return !(Get-Item -LiteralPath $Path -Force).LinkType
+    }
+    if (!('WatchdogInspection' -as [type])) {
+        # Both calls inspect the handle we read. Never compile any hook text.
+        Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class WatchdogInspection {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileInfo {
+        public FileAttributes Attributes;
+        public FILETIME Created, Accessed, Written;
+        public uint VolumeSerial, SizeHigh, SizeLow, NumberOfLinks, IndexHigh, IndexLow;
+    }
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
+
+    public static bool Check(SafeFileHandle file, string expected) {
+        if (!GetFileInformationByHandle(file, out var info) || info.NumberOfLinks != 1 ||
+            (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
+        string full = @"\\?\" + expected;
+        var name = new StringBuilder(full.Length + 1);
+        return GetFinalPathNameByHandleW(file, name, (uint)name.Capacity, 0) == full.Length &&
+            string.Equals(name.ToString(), full, StringComparison.OrdinalIgnoreCase);
+    }
+}
+'@
+    }
+    return [WatchdogInspection]::Check($File.SafeFileHandle, $Path)
+}
+
+function Open-InspectionFile([string]$Path, [long]$Limit) {
+    if (![IO.Path]::IsPathFullyQualified($Path) -or [IO.Path]::GetFullPath($Path) -cne $Path) {
+        throw 'Invalid path.'
+    }
+    Assert-RegularPath $Path
+    $file = [IO.File]::OpenRead($Path)
+    try {
+        if (!(Test-InspectionHandle $file $Path)) { throw 'Unexpected file identity.' }
+        if ($file.Length -lt 1 -or $file.Length -gt $Limit) { throw 'Invalid file size.' }
+        return $file
+    } catch {
+        $file.Dispose()
+        throw
+    }
+}
+
+function Get-WatchdogBinaryHash([string]$Path) {
+    $file = Open-InspectionFile $Path 64MB
+    try {
+        return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($file)).ToLowerInvariant()
+    } finally {
+        $file.Dispose()
+    }
+}
+
+function Read-CompletionScript([string]$Path) {
+    $file = Open-InspectionFile $Path 65536
+    try {
+        $bytes = [byte[]]::new($file.Length)
+        $file.ReadExactly($bytes, 0, $bytes.Length)
+    } finally {
+        $file.Dispose()
+    }
+    # A completed read identifies the hook even if we cannot summarize it.
+    $result = @{
+        sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        script = 'unsupported'
+    }
+    try {
+        $result.script = Get-RedactedScript $bytes
+    } catch {
+        # Never include partial text, the original bytes or a scanner error.
+    }
+    return $result
+}
+
+function Get-RedactedScript([byte[]]$Bytes) {
+    $encoding = [Text.UTF8Encoding]::new($false, $true)
+    if ($bytes.Length -gt 1 -and $bytes[0] -eq 255 -and $bytes[1] -eq 254) {
+        $encoding = [Text.UnicodeEncoding]::new($false, $true, $true)
+    }
+    $source = $encoding.GetString($bytes).TrimStart([char]0xfeff)
+    # The PowerShell parser can open files for "using module". Scan text
+    # only. This summary does not validate or evaluate PowerShell syntax.
+    $pattern = @'
+(?ix)
+  (?<skip> [\t\f\v ]+ | \#[^\r\n]* | \x60 \r?\n )
+| (?<comment> <\# [\s\S]*? \#> )
+| (?<newline> \r\n? | \n )
+| (?<quoted> '(?: '' | [^'] )*' | "(?: "" | \x60[\s\S] | [^"\x60] )*" )
+| (?<unsupported> <\# | @["'] | ["'] | \p{Pi} | \p{Pf} | \x00 )
+| (?<variable> \$(?: \{ [^}\r\n]+ \} | [\w?:]+ ) )
+| (?: [a-z]: | \w+ ) \\ [^\s"'()\[\]{},;\x60|&]+
+| (?: --? )? [\w][\w-]* (?: \.(?:exe|dll|ps1) )?
+| @[({] | \$\( | \|\| | && | :: | \+= | \+\+ | --
+| .
+'@
+    $scan = [regex]::new($pattern, [Text.RegularExpressions.RegexOptions]::NonBacktracking, [TimeSpan]::FromSeconds(1))
+
+    # Emit only these constants, generated aliases and line breaks. Even a
+    # match returns the dictionary value, never the original token text.
+    $dictionary = @{}
+    $words = @'
+( ) [ ] { } @{} @{ @( $() $( & | || && . , ; : :: = ! + - / * += ++ -- -eq -ne -gt -ge -lt -le -not -and -or -in -match
+if elseif else switch try catch finally throw break continue return exit while do for foreach in function param begin process end
+$LASTEXITCODE $true $false $null $args $PSScriptRoot $ErrorActionPreference $env:RUNNER_NAME $env:GITHUB_JOB $env:GITHUB_RUN_ID
+Write-Host Write-Output Write-Warning Write-Error Start-Process Start-Sleep Join-Path Test-Path New-Object Out-Null Get-Process
+-FilePath -ArgumentList -Wait -PassThru -NoNewWindow -Seconds -Milliseconds -ErrorAction -Path -LiteralPath -Force
+System Threading Mutex Semaphore SemaphoreSlim TimeSpan Diagnostics Stopwatch DateTime Global SecureWaitHandles
+WaitOne WaitAny Wait Release ReleaseMutex Dispose CreateMutex new OpenExisting TryOpenExisting FromSeconds FromMinutes FromMilliseconds
+StartNew Stop ElapsedMilliseconds ExitCode ToString File Open FileMode FileShare CreateNew ReadWrite None AbandonedMutexException
+DockerRunnerWatchdog DockerRunnerWatchdog.exe DockerRunnerWatchdog.dll dotnet pwsh.exe powershell.exe
+post-job post-job.ps1 job-completed runner-completed complete completion complete-job job-complete hook completed pre-job post-job-hook --config --state-root --timeout --timeout-seconds
+--job-completed --post-job --runner-root --runner-name --runner-directory --data-root --install-root --root --hook --mode
+--runner --runner-id --job --gate --wait --wait-seconds --retry --retry-count --log --log-path --config-path --service
+Global\DockerRunnerWatchdog.Maintenance Global\DockerRunnerWatchdog.Log Global\DockerRunnerWatchdog.Completion
+0 1 2 3 5 10 15 30 60 90 120 250 500 1000 30000 60000 120000
+'@
+    foreach ($word in $words -split '\s+') { $dictionary[$word] = $word }
+    $aliases = @{}
+    $pairs = @{ '(' = ')'; '@(' = ')'; '$(' = ')'; '[' = ']'; '{' = '}'; '@{' = '}' }
+    $expected = [Collections.Generic.Stack[string]]::new()
+    $script = [Text.StringBuilder]::new()
+    $count = 0
+    foreach ($token in $scan.Matches($source)) {
+        if ($token.Groups['skip'].Success) { continue }
+        if ($token.Groups['comment'].Success) {
+            if ($token.Value.IndexOf('<#', 2, [StringComparison]::Ordinal) -ge 0) { throw 'Unsupported hook text.' }
+            continue
+        }
+        if (++$count -gt 8192 -or $token.Groups['unsupported'].Success) { throw 'Unsupported hook text.' }
+        if ($token.Groups['newline'].Success) {
+            $null = $script.Append([char]10)
+            continue
+        }
+        $value = $token.Value
+        $quote = ''
+        if ($token.Groups['quoted'].Success) {
+            $quote = if ($value[0] -eq "'") { "'" } else { '"' }
+            $value = $value.Substring(1, $value.Length - 2)
+            # Refuse subexpressions that could hide the end of the string.
+            if ($quote -eq '"' -and ($value -replace '\$\([^()]*\)', '').Contains('$(')) {
+                throw 'Unsupported hook text.'
+            }
+        } elseif ($pairs.ContainsKey($value)) {
+            if ($expected.Count -ge 128) { throw 'Too much nesting.' }
+            $expected.Push($pairs[$value])
+        } elseif ($value -in ')', ']', '}') {
+            if (!$expected.Count -or $expected.Pop() -ne $value) { throw 'Unbalanced hook text.' }
+        }
+        if ($dictionary.ContainsKey($value)) {
+            $label = $dictionary[$value]
+        } elseif ($token.Groups['variable'].Success) {
+            if (!$aliases.ContainsKey($value)) { $aliases[$value] = '$local' + ($aliases.Count + 1) }
+            $label = $aliases[$value]
+        } elseif ($value -match '\\(DockerRunnerWatchdog\.(exe|dll))\z') {
+            $label = $dictionary[$Matches[1]]
+        } else {
+            $label = '<redacted>'
+        }
+        $null = $script.Append($quote).Append($label).Append($quote).Append(' ')
+    }
+    if ($expected.Count) { throw 'Unbalanced hook text.' }
+    return $script.ToString()
+}
+
+function Protect-HookReport([string]$Recipient, [hashtable]$Report) {
+    if (!$Recipient -or $Recipient.Length -gt 8192) { throw 'Invalid recipient size.' }
+    $der = [Convert]::FromBase64String($Recipient)
+    if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($der) -ne 'Cert') {
+        throw 'Expected a public certificate.'
+    }
+    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($der)
+    $rsa = $null
+    try {
+        $rsa = $cert.PublicKey.GetRSAPublicKey()
+        if ($cert.HasPrivateKey -or [Convert]::ToBase64String($cert.RawData) -cne $Recipient -or
+            $cert.NotBefore -gt [DateTime]::Now -or $cert.NotAfter -le [DateTime]::Now -or
+            !$rsa -or $rsa.get_KeySize() -lt 3072 -or
+            '1.3.6.1.4.1.311.80.1' -notin $cert.Extensions['2.5.29.37'].EnhancedKeyUsages.Value) {
+            throw 'Invalid document encryption certificate.'
+        }
+        $json = ConvertTo-Json -InputObject $Report -Depth 6 -Compress
+        return Protect-CmsMessage -To $cert -Content $json
+    } finally {
+        if ($rsa) { $rsa.Dispose() }
+        $cert.Dispose()
+    }
+}
+
+function Assert-InspectionHost([string]$Target, [string]$Runner, [string]$Machine) {
+    if ((!$Runner.Equals('DAD-MACHINE') -and !$Runner.Equals('ELI-MACHINE')) -or
+        !$Machine.Equals($Runner) -or (!$Target.Equals($Runner) -and !$Target.Equals('Windows-pool'))) {
+        throw 'Unexpected host.'
+    }
+}
+
+function Assert-Inspection([string]$Target, [string]$Runner, [string]$Machine, [string]$Recipient) {
+    Assert-InspectionHost $Target $Runner $Machine
+    # The public certificate expires in three days. Changing the recipient
+    # requires another protected review, even for a user with dispatch access.
+    if (!$Recipient -or $Recipient.Length -gt 8192) { throw 'Missing or oversized public certificate.' }
+    $digest = [Security.Cryptography.SHA256]::HashData([Convert]::FromBase64String($Recipient))
+    if ([Convert]::ToHexString($digest) -ne '443508d134a7d01eb6e38573adf20a4259e47d501da65400f2e49b44e0340fff') {
+        throw 'Unapproved recipient.'
+    }
+    $null = Protect-HookReport $Recipient @{ check = 'recipient' }
+}
+
+function Get-AccountClass([string]$Account) {
+    switch ($Account) {
+        'S-1-5-18'        { return 'system' }
+        'LocalSystem'     { return 'system' }
+        'S-1-5-19'        { return 'local-service' }
+        'NT AUTHORITY\LocalService' { return 'local-service' }
+        'S-1-5-20'        { return 'network-service' }
+        'NT AUTHORITY\NetworkService' { return 'network-service' }
+        ''                { return 'unavailable' }
+        default           { return 'custom' }
+    }
+}
+
+function Get-WatchdogReport {
+    $report = @{
+        machine = $env:RUNNER_NAME
+        runnerAccount = Get-AccountClass ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        serviceAccount = 'unavailable'
+        hook = 'unavailable'
+        binaries = @()
+    }
+    try {
+        $report.hook = Read-CompletionScript 'C:\ProgramData\DockerRunnerWatchdog\hooks\post-job.ps1'
+    } catch {
+        # Keep the other evidence. Local exceptions may contain source or account data.
+    }
+    try {
+        $service = Get-CimInstance -ClassName Win32_Service -Filter "Name = 'DockerRunnerWatchdog'" -OperationTimeoutSec 10
+        if ($service) { $report.serviceAccount = Get-AccountClass $service.StartName }
+    } catch {
+        # The runner can lack service query rights.
+    }
+
+    # Use fixed names only. Never follow a command, path or argument from
+    # the service or the script. Do not load the binary or return its bytes.
+    foreach ($directory in 'C:\ProgramData\DockerRunnerWatchdog', 'C:\Program Files\DockerRunnerWatchdog') {
+        foreach ($child in '', 'bin\', 'app\') {
+            foreach ($suffix in 'exe', 'dll') {
+                $path = "$directory\$child" + "DockerRunnerWatchdog.$suffix"
+                try {
+                    $hash = Get-WatchdogBinaryHash $path
+                    $report.binaries += @{ path = $path; sha256 = $hash }
+                } catch {
+                    continue
+                }
+            }
+        }
+    }
+    return $report
+}
+
+function Save-EncryptedReport([string]$Path, [string]$Ciphertext) {
+    if ($Ciphertext -cnotmatch '\A-----BEGIN CMS-----[\r\n]+[A-Za-z0-9+/=\r\n]+-----END CMS-----[\r\n]*\z') {
+        throw 'Expected CMS ciphertext.'
+    }
+    $file = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $bytes = [Text.Encoding]::ASCII.GetBytes($Ciphertext)
+        $file.Write($bytes, 0, $bytes.Length)
+    } finally {
+        $file.Dispose()
+    }
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+    try {
+        if (!$IsWindows -or $env:GITHUB_RUN_ID -notmatch '\A[1-9][0-9]*\z' -or
+            $env:GITHUB_RUN_ATTEMPT -notmatch '\A[1-9][0-9]*\z') { throw 'Invalid context.' }
+        $recipient = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'watchdog-recipient.b64')).Trim()
+        Assert-Inspection $env:TARGET $env:RUNNER_NAME ([Environment]::MachineName) $recipient
+        $payload = Protect-HookReport $recipient (Get-WatchdogReport)
+        $name = "watchdog-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.cms"
+        Save-EncryptedReport ([IO.Path]::Combine($env:RUNNER_TEMP, $name)) $payload
+    } catch {
+        [Console]::Error.WriteLine('Watchdog inspection failed. Check the target, permissions and approved certificate.')
+        exit 1
+    }
+}
