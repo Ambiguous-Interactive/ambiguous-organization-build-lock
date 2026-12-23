@@ -544,16 +544,30 @@ A licensed run that dies inside the editor with zero failed test cases is not
 proof of a code failure. To tell an editor-session casualty from a real red
 suite, read the run's release `peer-timeline` evidence:
 
-- `status=ok` means the bounded replay saw the whole window without gaps and
-  lists the peer holder acquires and returns it observed. Treat the list as
-  best-effort evidence within those bounds, not as an absolute guarantee.
-- `status=partial` means the replay was truncated or had gaps. Treat the
-  window as unproven, not as proof of absence or presence.
-- `status=unavailable` means the history could not be read. Same disposition.
+- `status=ok` means the bounded replay observed the session with no known gaps.
+- `status=partial` means no session snapshot was observed or the replay
+  had gaps or truncation. Missing events do not prove inactivity.
+- `status=unavailable` means the history could not be read.
 - `status=not-applicable` means the run never held a session.
 
-The evidence carries holder IDs, runner IDs, reason codes, and timestamps only.
-It never contains logs. It is correlation evidence, not proof of cause.
+A `peer-returned` event means a holder left the lock. A reaper can
+also remove a holder. Check the other job's cleanup verdict and step
+times before attributing a license change.
+
+For a startup failure, also check the optional `priorRunnerCleanup`
+record outside the session events. It identifies an earlier
+`cleanup-confirmed` cooldown on the runner that acquired the lock.
+The release job can run elsewhere. Use `runId` and `runAttempt` to
+find the earlier workflow attempt. Several jobs can share those values.
+Match the job by runner and cleanup record. Compare `recordedAt` and
+`beforeAdmissionMs` with the new job's own return-at-start, activation
+and first error.
+
+The action checks up to two earlier commits in the five-minute clock
+buffer. A pruned cooldown, a busy history or ambiguous evidence can leave
+the record absent. This means unknown. Lock times do not establish when
+Unity processed a return or why it revoked a license. Use licensing
+service evidence for that conclusion. Keep raw logs private.
 
 Do not read release-leg log lines as failure evidence. `Lock is held by ...;
 this run is ...` reports the remaining holder. `Removed lock ownership ...;

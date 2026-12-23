@@ -1045,7 +1045,8 @@ Before enforcing the aggregate as required:
     test phase once inside the held lock. Keep a second failure red. Surface
     the release step's redacted `peer-timeline` output next to the failure so
     an editor-session casualty can be checked against peer lock activity in
-    the same window.
+    the same window. Keep any optional `priorRunnerCleanup` separate from
+    the session events. Its time belongs to a prior lock cleanup report.
 13. Confirm a required merge queue also reports the aggregate on
     `merge_group`. A check that listens only for `pull_request` never reports
     on a queue entry, so the queue blocks every merge. Pass the merge group

@@ -4,7 +4,7 @@
 const fs = require("fs");
 const path = require("node:path");
 const crypto = require("crypto");
-const { TextDecoder } = require("node:util");
+const { TextDecoder, isDeepStrictEqual } = require("node:util");
 const { requireCurrentPrHead } = require("./require-current-pr-head.js");
 
 const API_ROOT = process.env.GITHUB_API_URL || "https://api.github.com";
@@ -48,9 +48,8 @@ const PEER_TIMELINE_DEADLINE_MS = 30 * 1000;
 // Ceiling on lock-state snapshots replayed for one timeline. Each snapshot is
 // one contents read; together they stay well inside the timeline deadline.
 const PEER_TIMELINE_MAX_SNAPSHOTS = 25;
-// Buffer commits (older than the session start by the listing's skewed clock)
-// are never reported, so at most this many, the ones nearest the session
-// opening, are fetched for context. They cannot consume the snapshot cap.
+// Read only the nearest buffer commits for clock skew and same-runner
+// context. They cannot consume the session snapshot cap.
 const PEER_TIMELINE_BUFFER_SNAPSHOTS = 2;
 // Ceiling on published events so a pathological window cannot produce an
 // unbounded output or summary.
@@ -1409,6 +1408,11 @@ function canonicalRunUrl(repository, runId) {
   return `${githubServerOrigin()}/${repository}/actions/runs/${runId}`;
 }
 
+function canonicalRepositoryName(repository) {
+  return typeof repository === "string" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) &&
+    repository.split("/").every((segment) => segment !== "." && segment !== "..");
+}
+
 function normalizeIncident(incident) {
   if (incident === null) {
     return null;
@@ -1429,15 +1433,11 @@ function normalizeIncident(incident) {
     reason: String(incident.reason || ""),
     evidenceDigest: String(incident.evidenceDigest || "").trim()
   };
-  const repositorySegments = normalized.repository.split("/");
-  const canonicalRepository =
-    /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(normalized.repository) &&
-    repositorySegments.every((segment) => segment !== "." && segment !== "..");
   const expectedRunUrl = canonicalRunUrl(normalized.repository, normalized.runId);
   const expectedEvidenceDigest = incidentEvidenceDigest(normalized);
   if (
     !/^incident-[a-f0-9]{24}$/.test(normalized.incidentId) ||
-    !canonicalRepository ||
+    !canonicalRepositoryName(normalized.repository) ||
     !normalized.workflow ||
     !normalized.job ||
     !/^[1-9][0-9]*$/.test(normalized.runId) ||
@@ -2648,6 +2648,7 @@ async function cleanupIdentity(config, identity, options = {}) {
   // timeline over [sessionAcquiredAt, release]; a noop or queue-only cleanup
   // has no held session and leaves this null.
   let sessionAcquiredAt = null;
+  let sessionHolder = null;
 
   const reconcileAmbiguousCleanup = (current, state, sha, heldBy, heldByRunUrl) => {
     if (!ambiguousCleanup || current.reservationId) {
@@ -2731,6 +2732,7 @@ async function cleanupIdentity(config, identity, options = {}) {
       const selfHolder = state.holders.find(ownsEntry);
       if (selfHolder) {
         sessionAcquiredAt = selfHolder.acquiredAt;
+        if (state.schemaVersion >= 4) sessionHolder = selfHolder;
       }
     }
     let incident = state.schemaVersion >= 5 ? state.activeIncident : null;
@@ -2765,6 +2767,13 @@ async function cleanupIdentity(config, identity, options = {}) {
     const queueCleaned = state.queue.some(ownsEntry);
     state.queue = state.queue.filter((entry) => !ownsEntry(entry));
     const removedHolders = queueOnly ? [] : state.holders.filter(ownsEntry);
+    // A retry can see a different admission under the same logical holder ID.
+    // Keep the original event window, but drop conflicting runner evidence.
+    if (sessionHolder) {
+      const removed = removedHolders[0];
+      sessionHolder = state.schemaVersion >= 4 && removed && sameTimelineAdmission(sessionHolder, removed)
+        ? removed : null;
+    }
     const remainingHolders = queueOnly
       ? state.holders
       : state.holders.filter((holder) => !ownsEntry(holder));
@@ -2878,6 +2887,7 @@ async function cleanupIdentity(config, identity, options = {}) {
       released,
       queueCleaned,
       sessionAcquiredAt,
+      sessionHolder,
       sha: write.sha,
       heldBy,
       heldByRunUrl,
@@ -2937,6 +2947,7 @@ function peerTimelineSnapshot(commitTime, rawText) {
       : null;
   return {
     time: String(parsed.updatedAt || commitTime || ""),
+    lifecycle: validLifecycleSnapshot(parsed),
     holders,
     reservations,
     incident
@@ -2956,7 +2967,7 @@ function peerTimelineRow(event) {
 // by its own state timestamp ("present" when it was admitted at or before the
 // session start, "acquired" afterwards) and reported once. A reported holder
 // or reservation missing from a later reported snapshot is a removal; nothing
-// observed only before the session start is ever published. The caller's own
+// observed only before the session start becomes a peer event. The caller's own
 // holder and its own release reservation are filtered out first, so a session
 // never reports itself as peer activity.
 function peerTimelineEvents(snapshots, selfHolderId, sessionStartMs) {
@@ -3070,10 +3081,134 @@ function peerTimelineEvents(snapshots, selfHolderId, sessionStartMs) {
   return { events, truncated, reportedSnapshots };
 }
 
+function lockTimestamp(value) {
+  if (typeof value !== "string") return 0;
+  const time = parseTime(value);
+  return time && new Date(time).toISOString() === value ? time : 0;
+}
+
+// Keep the historical event format readable even if the snapshot cannot
+// support the stronger claim about a recent cleanup on the licensed runner.
+function validLifecycleSnapshot(state) {
+  if (![4, 5].includes(state.schemaVersion) || !lockTimestamp(state.updatedAt)) return false;
+  try {
+    normalizeState(state, LOCK_NAME);
+    return [...state.holders, ...state.reservations].every((row) =>
+      typeof row.runnerId === "string" && row.runnerId === row.runnerId.trim()
+    ) && state.reservations.every((row) =>
+      typeof row.reservationId === "string" && row.reservationId === row.reservationId.trim()
+    );
+  } catch {
+    return false;
+  }
+}
+
+function timelineIdentityMatches(row) {
+  if (!canonicalRepositoryName(row.repository) || typeof row.job !== "string" ||
+      !/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(row.job) || typeof row.workflow !== "string" || !row.workflow.trim() ||
+      typeof row.runId !== "string" || !positiveDecimal(row.runId) || row.runId.length > 20 ||
+      typeof row.runAttempt !== "string" || !positiveDecimal(row.runAttempt) || row.runAttempt.length > 20 ||
+      row.runUrl !== canonicalRunUrl(row.repository, row.runId)) {
+    return false;
+  }
+  const prefix = `${row.repository}:${row.runId}:${row.job}:`;
+  if (typeof row.holderId !== "string" || !row.holderId.startsWith(prefix)) return false;
+  const suffix = row.holderId.slice(prefix.length);
+  return suffix.length > 0 && suffix === suffix.trim() && !/[\r\n]/.test(suffix);
+}
+
+// Acquire can backfill a missing Actions job ID. An existing ID cannot change.
+function sameTimelineAdmission(earlier, later) {
+  return ["holderId", "repository", "workflow", "job", "runId", "runAttempt", "runUrl", "runnerId", "acquiredAt"]
+    .every((field) => earlier[field] === later[field]) &&
+    (earlier.jobId === undefined || positiveDecimal(earlier.jobId) === positiveDecimal(later.jobId));
+}
+
+// The cooldown must appear in one continuous sequence before admission.
+// No other holder or reservation can use its runner during that interval.
+function consistentTimelineReservation(snapshots, row, recorded, expiry, start) {
+  let last = -1;
+  try {
+    for (const [index, snapshot] of snapshots.entries()) {
+      const time = lockTimestamp(snapshot.time);
+      const copy = snapshot.reservations.find((entry) => entry.reservationId === row.reservationId);
+      if (copy) {
+        if (time < recorded || time >= start || (last >= 0 && index !== last + 1) ||
+            !isDeepStrictEqual(copy, row)) return false;
+        last = index;
+        continue;
+      }
+      const holder = snapshot.holders.find((entry) => entry.runnerId === row.runnerId);
+      if (holder && time >= recorded && (time < expiry || lockTimestamp(holder.acquiredAt) < expiry)) return false;
+      const other = snapshot.reservations.find((entry) => entry.runnerId === row.runnerId);
+      if (other) {
+        const from = lockTimestamp(other.createdAt);
+        const until = other.state === "quarantine" ? Infinity : lockTimestamp(other.availableAt);
+        if (!from || !until || (from < expiry && until > recorded)) return false;
+      }
+    }
+    return last >= 0;
+  } catch {
+    // Deep extra fields can exceed the comparison stack. Keep the peer events.
+    return false;
+  }
+}
+
+// The release job can run on another machine. Match the recorded admission
+// to the holder read during cleanup. Use only snapshots we already fetched.
+// A cleanup report time says nothing about when Unity changed a seat.
+function priorRunnerCleanup(snapshots, identity, sessionAcquiredAt, sessionHolder) {
+  const start = lockTimestamp(sessionAcquiredAt);
+  if (!start || !sessionHolder || sessionHolder.holderId !== identity.holderId ||
+      sessionHolder.acquiredAt !== sessionAcquiredAt || sessionHolder.runAttempt !== identity.runAttempt ||
+      sessionHolder.runId !== identity.runId || sessionHolder.repository !== identity.repository) return null;
+  const runner = sessionHolder.runnerId;
+  let lastHolder = null;
+  let first = -1;
+  let previous = 0;
+  let removed = false;
+  for (const [index, snapshot] of snapshots.entries()) {
+    const time = lockTimestamp(snapshot.time);
+    if (!snapshot.lifecycle || time < previous) return null;
+    previous = time;
+    const own = snapshot.holders.find((holder) => holder.holderId === identity.holderId);
+    if (!own) {
+      if (lastHolder) removed = true;
+      continue;
+    }
+    if (removed || time < start || !timelineIdentityMatches(own) ||
+        (lastHolder && !sameTimelineAdmission(lastHolder, own))) return null;
+    if (!lastHolder) first = index;
+    lastHolder = own;
+  }
+  if (!lastHolder || !sameTimelineAdmission(lastHolder, sessionHolder)) return null;
+  const earliest = start - PEER_TIMELINE_CLOCK_SKEW_MS;
+  for (let index = first - 1; index >= 0; index--) {
+    const snapshot = snapshots[index];
+    const time = lockTimestamp(snapshot.time);
+    if (time >= start || time < earliest || snapshot.holders.some((holder) => holder.runnerId === runner)) return null;
+    const row = snapshot.reservations.find((entry) => entry.runnerId === runner);
+    if (!row) continue;
+    if (row.state !== "cooldown" || row.reason !== "cleanup-confirmed" || row.holderId === identity.holderId ||
+        !timelineIdentityMatches(row)) return null;
+    const recorded = lockTimestamp(row.createdAt);
+    const expiry = lockTimestamp(row.availableAt);
+    if (!recorded || recorded < earliest || expiry <= recorded || expiry > start ||
+        !consistentTimelineReservation(snapshots, row, recorded, expiry, start)) return null;
+    return { runId: row.runId, runAttempt: row.runAttempt, recordedAt: row.createdAt, beforeAdmissionMs: start - recorded };
+  }
+  return null;
+}
+
+function priorCleanupText(report) {
+  return `Earlier same-runner cleanup report for run ${report.runId}, attempt ${report.runAttempt}, ` +
+    `at ${report.recordedAt}, ${report.beforeAdmissionMs} ms before admission. This is a lock timestamp.`;
+}
+
 // Replay the lock-state branch history for [sessionAcquiredAt, now] into a
 // redacted event list. Diagnostic-only: every failure degrades to a status the
 // caller publishes; nothing here throws to the release path.
-async function collectPeerTimeline(config, identity, sessionAcquiredAt) {
+async function collectPeerTimeline(config, identity, sessionAcquiredAt, sessionHolder) {
   if (!sessionAcquiredAt) {
     return { status: "not-applicable", events: [] };
   }
@@ -3113,13 +3248,13 @@ async function collectPeerTimeline(config, identity, sessionAcquiredAt) {
       return { status: "unavailable", reason: "lock-state commit listing was malformed", events: [] };
     }
     // The listing is newest-first and reaches back into the skew buffer, but
-    // only snapshots at or after the session start are ever reported. Split the
+    // only in-window snapshots count as session events. Split the
     // selection: the snapshot cap is spent on the OLDEST in-window commits,
     // which reach back toward the session opening, and at most a couple of
     // buffer commits nearest the opening are fetched for context. Without the
     // split, a busy lock's buffer writes could consume the whole cap and leave
     // the reported window unobserved. In-window drops are truncation; buffer
-    // drops are by design, because pre-session activity is never published.
+    // drops limit the separate earlier cleanup evidence to recent observations.
     const commitTime = (commit) =>
       parseTime(commit && commit.commit && commit.commit.author && commit.commit.author.date);
     const inWindow = commits.filter((commit) => commitTime(commit) >= parsedSessionStart);
@@ -3176,12 +3311,14 @@ async function collectPeerTimeline(config, identity, sessionAcquiredAt) {
     );
     // A replay that never reached a snapshot inside the session window cannot
     // call itself a clean observation of that window.
-    const unobservedWindow = snapshots.length > 0 && reportedSnapshots === 0;
+    const unobservedWindow = reportedSnapshots === 0;
     const partial =
       truncated || truncatedBySnapshots || truncatedByCommits || truncatedByBudget || gaps || unobservedWindow;
+    const prior = partial ? null : priorRunnerCleanup(snapshots, identity, sessionAcquiredAt, sessionHolder);
     return {
       status: partial ? "partial" : "ok",
       windowFrom: sessionAcquiredAt,
+      ...(prior ? { priorRunnerCleanup: prior } : {}),
       ...(partial ? { truncated: true } : {}),
       events
     };
@@ -3225,8 +3362,15 @@ function appendPeerTimelineSummary(peerTimeline, holderId) {
         `${summaryCell(event.runnerId)} | ${summaryCell(detail)} |`
       );
     }
+  } else if (peerTimeline.status === "partial") {
+    lines.push("The replay is incomplete. Peer activity is unknown.\n");
   } else if (peerTimeline.status !== "unavailable") {
     lines.push("No peer holder, reservation, or incident activity was observed in the window.\n");
+  }
+  if (peerTimeline.priorRunnerCleanup) {
+    const evidence = priorCleanupText(peerTimeline.priorRunnerCleanup);
+    console.log(evidence);
+    lines.push("", evidence);
   }
   appendSummary(lines.join("\n"));
 }
@@ -4381,7 +4525,7 @@ async function release(config) {
     // The release is recorded; now publish the correlation evidence. This runs
     // after the state write with its own budget and can never alter the
     // release result above.
-    result.peerTimeline = await collectPeerTimeline(config, identity, result.sessionAcquiredAt);
+    result.peerTimeline = await collectPeerTimeline(config, identity, result.sessionAcquiredAt, result.sessionHolder);
   } catch (error) {
     if (
       isUnrecordedReleaseError(error) &&

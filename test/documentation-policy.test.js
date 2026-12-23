@@ -41,6 +41,15 @@ test("steady-state runbook reports live schema-5 configuration", () => {
   assert.match(operations, /- Resource lifecycle: `enabled`/);
 });
 
+test("release documentation separates earlier cleanup evidence from session activity", () => {
+  for (const source of [operationsPath, path.join(repoRoot, "README.md")]) {
+    const guidance = read(source);
+    for (const field of ["priorRunnerCleanup", "runId", "runAttempt", "recordedAt", "beforeAdmissionMs", "peer-returned"]) {
+      assert.ok(guidance.includes(`\`${field}\``), `${source} must explain ${field}`);
+    }
+  }
+});
+
 test("reaper delivery SLO facts and guidance stay synchronized", () => {
   const facts = JSON.parse(read(factsPath));
   const operations = read(operationsPath);
