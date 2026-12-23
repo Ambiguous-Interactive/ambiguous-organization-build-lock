@@ -12,8 +12,9 @@ Open work only. Maintenance rules: [task-driven development](.llm/skills/task-dr
 - Runner completion diagnostics (#425): identify the failed inventory
   check before Windows inspection. Compare both approved hosts. Remove
   the temporary workflow after use. Test the fix in a consumer job.
-- Seat attribution (#223): use Unity portal evidence to determine whether peer
-  activation can invalidate an incumbent seat.
+- Seat attribution (#83, unity-helpers#1458): compare the next revocation
+  with prior runner cleanup and the new job's own return and activation.
+  Obtain Unity service evidence before changing license policy.
 - Shared-seat capacity (#83): prove independent returnable identities and both
   return orders before deciding capacity or slot-aware state changes.
 - Queue fairness (#53): verify early scans from an updated consumer and

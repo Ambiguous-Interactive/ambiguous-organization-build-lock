@@ -242,8 +242,11 @@ such a file.
 The lock state is read and written back by the lock runtime, so it refuses a
 state file that is not valid UTF-8. Nothing that runtime writes can produce
 such a byte, so one means something else changed the state. The runtime also
-reads the state history for the peer timeline. A commit it cannot read is a
-gap in that timeline, not a peer.
+reads the state history for the peer timeline. An unreadable session
+snapshot is a gap. After a complete replay, the action can use a read
+saved by the confirmed release write for earlier cleanup evidence.
+If this optional read fails, the session evidence stays intact.
+This needs no additional permission.
 
 A checkout of this repository is pinned twice: in the `uses:` line of the
 action, and in the `ref:` of the `actions/checkout` step that fetches the
@@ -1045,7 +1048,8 @@ Before enforcing the aggregate as required:
     test phase once inside the held lock. Keep a second failure red. Surface
     the release step's redacted `peer-timeline` output next to the failure so
     an editor-session casualty can be checked against peer lock activity in
-    the same window.
+    the same window. Keep any optional `priorRunnerCleanup` separate from
+    the session events. Its time belongs to a prior lock cleanup report.
 13. Confirm a required merge queue also reports the aggregate on
     `merge_group`. A check that listens only for `pull_request` never reports
     on a queue entry, so the queue blocks every merge. Pass the merge group

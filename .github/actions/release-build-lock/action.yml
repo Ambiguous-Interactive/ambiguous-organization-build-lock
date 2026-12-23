@@ -101,14 +101,13 @@ outputs:
     description: Stable validation error code when report-degraded is true.
   peer-timeline:
     description: >-
-      Single-line JSON with redacted peer lock activity for the held session
-      window: status (ok, partial, unavailable, or not-applicable), windowFrom
-      when a session was replayed, truncated on degraded replays, reason when
-      unavailable, and one event per peer holder acquire or return, per peer
-      reservation, and per global incident. Holder IDs, runner IDs, reason
-      codes, and timestamps only; never logs. Diagnostic evidence for
-      session-phase casualty correlation; the release outcome never depends
-      on it.
+      Single-line JSON with status (ok, partial, unavailable or not-applicable)
+      and redacted lock events for the held session. Includes windowFrom on
+      replay, truncated for partial coverage and reason when unavailable.
+      An optional priorRunnerCleanup record gives runId, runAttempt, recordedAt
+      and beforeAdmissionMs for earlier confirmed cleanup on the same runner.
+      These are lock records. They cannot establish when Unity changed a seat.
+      This diagnostic never changes the release outcome.
 runs:
   using: node24
   main: ../../dist/release.js

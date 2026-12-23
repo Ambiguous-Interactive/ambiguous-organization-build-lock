@@ -403,17 +403,29 @@ Validation codes are `invalid-resource-safe`,
 `confirmed-cleanup-reason-mismatch`, `cleanup-confirmed-status-mismatch`, and
 `resource-safe-contradiction`.
 
-After the release is recorded, the release action also publishes a redacted
-`peer-timeline` output and a job-summary table. It replays the lock-state branch
-history for this holder's session window and lists each peer holder acquire or
-return, each reservation, and each global incident. The evidence carries holder
-IDs, runner IDs, reason codes, and timestamps only, never logs. A release that
-never held a session reports `not-applicable`; an unreachable history reports
-`unavailable`. The timeline is correlation evidence for operators and consumers:
-a licensed run that died inside the editor with zero failed test cases can be
-checked against real peer activity in the same window, instead of being read as
-an unexplained red suite. It never changes a release outcome, and a release
-never waits for it beyond its own small bounded budget.
+After recording release, the action publishes a redacted `peer-timeline`
+output and a job summary. The `events` array covers the held session.
+It lists observed holders, reservations and global incidents.
+`peer-returned` means a holder disappeared from lock state. Check the
+cleanup evidence separately. If release observed no held session, it
+reports `not-applicable`. An unreadable admission time or history
+reports `unavailable`.
+An empty or incomplete replay reports `partial`. Check the commit
+order and times before interpreting events from an incomplete replay.
+
+The optional `priorRunnerCleanup` object describes an earlier confirmed
+cleanup report on the same physical runner. It is separate from `events`.
+`runId` and `runAttempt` identify a workflow attempt. Match the job
+by runner and cleanup record. `recordedAt` is the lock report time.
+`beforeAdmissionMs` is the gap from that report to this admission.
+These times cannot prove when Unity changed a seat. Missing evidence
+means unknown.
+
+The action keeps the same read limit. When GitHub confirms the exact
+release commit and file, the action reads history from that commit.
+It reuses the written state and can check one more earlier commit.
+Otherwise, check the branch history for updates after release.
+It publishes no logs. This diagnostic never changes the release outcome.
 
 Explicit release checks the exact logical `holderId`. In schema 3, a
 monotonic run-attempt fence prevents a late older attempt from deleting a newer

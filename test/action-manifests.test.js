@@ -475,6 +475,9 @@ test("release accepts the physical runner identity required by schema 3", () => 
     assert.ok(inputs.includes(input));
   }
   assert.match(release, /<repository>:<run-id>:<source-job-id>:<holder-id-suffix>/);
+  for (const field of ["priorRunnerCleanup", "runId", "runAttempt", "recordedAt", "beforeAdmissionMs"]) {
+    assert.ok(release.split("\n  peer-timeline:")[1]?.includes(field), `Explain the optional ${field} evidence.`);
+  }
   for (const output of [
     "reservation-id",
     "reservation-state",

@@ -544,16 +544,51 @@ A licensed run that dies inside the editor with zero failed test cases is not
 proof of a code failure. To tell an editor-session casualty from a real red
 suite, read the run's release `peer-timeline` evidence:
 
-- `status=ok` means the bounded replay saw the whole window without gaps and
-  lists the peer holder acquires and returns it observed. Treat the list as
-  best-effort evidence within those bounds, not as an absolute guarantee.
-- `status=partial` means the replay was truncated or had gaps. Treat the
-  window as unproven, not as proof of absence or presence.
-- `status=unavailable` means the history could not be read. Same disposition.
-- `status=not-applicable` means the run never held a session.
+- `status=ok` means the bounded replay observed the session with no known gaps.
+- `status=partial` means no session snapshot was observed or the replay
+  had gaps or truncation. Clock skew can put the opening outside
+  the selected commits. Invalid or reversed commit times and missing
+  or repeated commit IDs can also leave gaps. A state time can move
+  backwards during the session even with valid commit times. Check
+  the history before drawing conclusions from missing events.
+- `status=unavailable` means the admission time or history was unreadable.
+- `status=not-applicable` means this release observed no held session.
 
-The evidence carries holder IDs, runner IDs, reason codes, and timestamps only.
-It never contains logs. It is correlation evidence, not proof of cause.
+A `peer-returned` event means a holder left the lock. A reaper can
+also remove a holder. A rerun can acquire again with the same holder
+ID. Read events in commit order. Two machines can report different
+times. Check the other job's cleanup verdict and step times before
+attributing a license change.
+
+For a startup failure, also check the optional `priorRunnerCleanup`
+record outside the session events. It identifies an earlier
+`cleanup-confirmed` cooldown on the runner that acquired the lock.
+The release job can run elsewhere. Use `runId` and `runAttempt` to
+find the earlier workflow attempt. Several jobs can share those values.
+Match the job by runner and cleanup record. Compare `recordedAt` and
+`beforeAdmissionMs` with the new job's own return-at-start, activation
+and first error.
+
+The action checks the two nearest earlier commits in a five-minute
+clock buffer, if available. If the release response confirms the path,
+Git blob and commit, the action reads history from that commit.
+The newest entry must be the release commit. It must appear once.
+A mismatch leaves a partial replay. For lifecycle records, also
+check that the history shows the admission read during cleanup.
+Without a verified write, the action reads the branch. Check for
+updates after release in that case.
+
+If reuse saves a read and the session has no gaps, the action can use
+the saved read to check a third earlier commit. This attempt uses a
+cached credential with no retry. It has at most one second within
+the existing 30-second budget. A failure here leaves earlier cleanup
+unknown. It cannot change the session events or their status.
+
+A pruned cooldown, a busy history or ambiguous evidence can also leave
+the record absent. Check for conflicting owners or timestamps that
+disagree with the commit order. Lock times do not establish when Unity processed a
+return or why it revoked a license. Use licensing service evidence
+for that conclusion. Keep raw logs private.
 
 Do not read release-leg log lines as failure evidence. `Lock is held by ...;
 this run is ...` reports the remaining holder. `Removed lock ownership ...;
