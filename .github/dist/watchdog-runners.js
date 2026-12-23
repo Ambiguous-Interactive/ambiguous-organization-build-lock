@@ -28,6 +28,7 @@ function preflightMessage(error) {
 // This one-off inspection returns only the reviewed scheduling labels.
 function targetLabels(target, runners) {
   const approved = ["ELI-MACHINE", "DAD-MACHINE"];
+  const platforms = ["windows", "linux", "macos"];
   const labels = ["self-hosted", "Windows", "RAM-64GB"];
   if (approved.includes(target)) {
     labels.push(target === "ELI-MACHINE" ? "fast" : "DAD-MACHINE");
@@ -43,8 +44,10 @@ function targetLabels(target, runners) {
       stop("A member record is incomplete.");
     }
     if (typeof runner.os !== "string") stop("A member platform is missing.");
+    // Compare only printable ASCII labels. A different case fold can
+    // otherwise hide a possible match on a different host.
     if (!Array.isArray(runner.labels) || runner.labels.some((label) => !label || typeof label.name !== "string" ||
-        !label.name.trim() || label.name.trim() !== label.name || /[\x00-\x1f\x7f]/.test(label.name))) {
+        !label.name.trim() || label.name.trim() !== label.name || /[^\x20-\x7e]/.test(label.name))) {
       stop("A member has invalid labels.");
     }
     const key = runner.name.toLowerCase();
@@ -52,14 +55,17 @@ function targetLabels(target, runners) {
     seen.add(key);
     const os = runner.os.toLowerCase();
     const names = new Set(runner.labels.map((label) => label.name.toLowerCase()));
-    if (os === "windows" || names.has("windows") || approved.includes(runner.name.toUpperCase())) {
-      if (os === "windows" && !approved.includes(runner.name)) stop("An unexpected Windows registration is in the group.");
-      if (os !== "windows" || !names.has("windows")) stop("A platform label is missing or inconsistent.");
-    } else {
-      if (!["linux", "macos", "osx"].includes(os)) stop("A member platform is unsupported.");
-      if (!names.has(os === "linux" ? "linux" : "macos")) stop("A platform label is missing or inconsistent.");
+    const platform = os === "osx" ? "macos" : os;
+    if (!platforms.includes(platform)) stop("A member platform is unsupported.");
+    if (!names.has(platform) || platforms.some((label) => label !== platform && names.has(label))) {
+      stop("A platform label is missing or inconsistent.");
+    }
+    if (approved.includes(runner.name.toUpperCase()) && (platform !== "windows" || !approved.includes(runner.name))) {
+      stop("An approved member has an inconsistent identity.");
     }
   }
+  // Group membership alone does not make a runner eligible. Require
+  // all requested labels and include offline and busy registrations.
   const matches = matchingRegisteredRunners(runners, labels.map((label) => label.toLowerCase()));
   const allowed = target === "Windows-pool" ? approved : [target];
   if (!matches.length) stop("No approved runner matches the requested labels.");
@@ -133,8 +139,11 @@ async function preflight() {
     return page;
   };
   const groups = await readAllRunnerGroups(owner, repository, inventory("runner_groups"), 1);
-  const defaults = groups.filter((group) => group.name.toLowerCase() === "default");
+  const defaults = groups.filter((group) => group.name.trim().toLowerCase() === "default");
   if (!defaults.length) stop("The default group is not visible.");
+  // Only an explicit inherited flag can rule out a second local match.
+  if (defaults.some((group) => group.name !== group.name.trim())) stop("The group list is incomplete or inconsistent.");
+  if (defaults.some((group) => typeof group.inherited !== "boolean")) stop("The default group has an unverified origin.");
   const local = defaults.filter((group) => group.inherited === false);
   if (!local.length) stop("The default group has an unverified origin.");
   if (local.length !== 1) stop("The default group name is ambiguous.");
