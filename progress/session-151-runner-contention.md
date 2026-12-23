@@ -49,6 +49,35 @@ to stranded jobs. It cannot by itself meet the target in
 [unity-helpers #1190](https://github.com/Ambiguous-Interactive/unity-helpers/issues/1190).
 Keep normal Windows routing load-balanced.
 
+## How often both machines had jobs
+
+For each of the 306 jobs, take the interval from creation to start.
+Check other Windows jobs that reached the lock in the same history.
+Match each job ID, repository, run, attempt and runner. Use GitHub job
+start and completion times. Drop one second at each end to allow for
+timestamp precision. Count each second once per waiting job when both
+machines had a recorded job. Exclude holds without a confirmed job ID.
+
+The 306 intervals totaled 232,877 seconds. Both machines had jobs for
+217,563 of those seconds (93.4%). This is time summed across waiting jobs.
+It can count the same wall-clock second for several of them.
+A total of 826 jobs from six repositories overlapped at least one wait.
+This count includes jobs on either machine even when only one had a
+recorded job. Both a count by second and a sweep over interval boundaries
+gave the same results.
+Missing records can reduce the observed overlap. The remaining seconds
+do not establish that a machine was free.
+
+In at least 49 cases, another repository requested the same three labels
+later and its job started first. Require more than one second between the
+creation times and between the start times. For example, on 23 December
+[Unity Helpers](https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/51248698469/job/158302757580)
+waited from 04:38:34 to 06:43:28 UTC.
+[DxAudio](https://github.com/Ambiguous-Interactive/DxAudio/actions/runs/51255575354/job/158325164528)
+requested a runner at 05:22:40 and started at 05:32:01.
+Both ran on ELI. Creation order can differ from start order. The job
+records do not show when every GitHub scheduling constraint cleared.
+
 ## Decision and checks
 
 The first queue write already uses a token with write access to this
