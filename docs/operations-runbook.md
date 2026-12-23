@@ -619,11 +619,12 @@ For #425, the owner authorized read-only inspection on DAD-MACHINE
 and ELI-MACHINE. Use **Inspect the Windows runner completion hook** only on
 protected `main`. Supply the reviewed SHA and target. The owner account
 must dispatch the run and any rerun. The hosted job checks the exact ref
-before checkout. It checks all label matches in the organization's default
-runner group. The Windows job requires the same group and labels. Use
-`Windows-pool` only when either approved host is acceptable. Keep group
-membership and labels stable until the run ends. A label change can
-change assignment after preflight. Normal runner hooks can run on
+before checkout. It rejects any member of the organization's default
+runner group outside the approved pair, even without matching labels.
+The Windows job requires that same group. Use `Windows-pool` only when
+either approved host is acceptable. Keep membership and labels fixed
+from dispatch through completion. Defer the inspection during changes.
+A preflight cannot freeze the group. Normal runner hooks can run on
 assignment before any workflow step. The first step checks the registered
 name and the computer name before checkout. The script checks them again
 before reading any files. This job uses no Unity license.
@@ -647,6 +648,7 @@ sequence. The scanner hides numbers, comments and arbitrary strings.
 It keeps fixed names in recognized commands and file arguments.
 Treat that sequence as diagnostic evidence only. `unsupported`
 means the script was readable but the scan could not safely summarize it.
+This can include a valid multiline argument list or split expression.
 For a hook, `unavailable` means the tool could not read the permitted file.
 For a service account, it means the service query failed or returned no
 account. A partial report can still upload. Check each field separately.

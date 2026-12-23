@@ -191,7 +191,8 @@ function Read-MaintenanceInventory {
                 if ($action.PSObject.Properties['Execute'] -and $action.Execute -match 'DockerRunnerWatchdog') { $watchdog = $true }
                 if ($action.PSObject.Properties['Arguments'] -and $action.Arguments -match 'DockerRunnerWatchdog') { $watchdog = $true }
             }
-            if (!$watchdog -and $name.StartsWith('\Microsoft\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if (!$watchdog -and !$runnerMaintenance -and
+                $name.StartsWith('\Microsoft\', [StringComparison]::OrdinalIgnoreCase)) { continue }
             if (!$watchdog -and ($task.State -eq 'Disabled' -or
                 ($task.PSObject.Properties['Settings'] -and $task.Settings.Enabled -eq $false))) { continue }
             $clocks = @()

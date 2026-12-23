@@ -90,6 +90,53 @@ $private. ExitCode
     if ($summary -match 'private|Stop|WaitOne|ExitCode|System|Mutex|new' -or $summary -notmatch 'Write-Host') {
         throw 'A data value looked like a member or type.'
     }
+    foreach ($text in @(
+        'Write-Output tag=[System.Threading.Mutex]::new'
+        'Write-Output tag=Start-Process -FilePath DockerRunnerWatchdog.exe'
+        'Write-Host $tag=Start-Process -Wait'
+        'DockerRunnerWatchdog.exe --config=$private.Stop'
+        'DockerRunnerWatchdog.exe --tag=[System.Threading.Mutex]::new'
+        '& $tool=Start-Process -FilePath DockerRunnerWatchdog.exe'
+        '$job.Name=Start-Process'
+    )) {
+        [IO.File]::WriteAllText($hook, $text)
+        Assert-DigestOnly $hook
+    }
+    [IO.File]::WriteAllText($hook, @'
+Write-Host 'tag=Start-Process'
+if ($true) { $job=Start-Process -Wait; $lock=[System.Threading.Mutex]::new() }
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if (($summary -replace '\s+', ' ').Trim() -cne @'
+Write-Host '<redacted>' if ( $true ) { $local1 = Start-Process -Wait ; $local2 = [System.Threading.Mutex] :: new ( ) }
+'@
+    ) { throw 'Keep simple assignments at the start of a statement.' }
+    foreach ($text in @(
+        ('Write-Output foo,' + "`n" + '$tag=[System.Threading.Mutex]::new')
+        ("Write-Output foo, # private`r`n`r`n" + 'exit 1')
+        ("Write-Output foo,`n# private`n  " + 'DockerRunnerWatchdog.exe job-completed')
+        ("Write-Output foo, <# private #>`n" + '$tag=Start-Process')
+        ('$job =' + "`n" + 'exit 0')
+        ('$ok = $left -and # private' + "`n" + 'DockerRunnerWatchdog.exe')
+        ('$value = $left +' + "`n" + '$tag=Start-Process')
+        ('$value = $left -in' + "`n" + 'exit 1')
+        ('$value = $left -ceq' + "`n" + 'exit 1')
+        ('Write-Output foo, `' + "`n" + 'exit 1')
+    )) {
+        [IO.File]::WriteAllText($hook, $text)
+        Assert-DigestOnly $hook
+    }
+    [IO.File]::WriteAllText($hook, @'
+Write-Host 'private,' # trailing comma,
+Write-Output a,b
+
+exit $LASTEXITCODE
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if (($summary -replace '\s+', ' ').Trim() -cne @'
+Write-Host '<redacted>' Write-Output <redacted> , <redacted> exit $LASTEXITCODE
+'@
+    ) { throw 'Keep completed argument lists and real statement boundaries.' }
     [IO.File]::WriteAllText($hook, @'
 $job = Start-Process -FilePath "C:\private\DockerRunnerWatchdog.exe" -Wait -PassThru
 $lock = [System.Threading.Mutex]::new()

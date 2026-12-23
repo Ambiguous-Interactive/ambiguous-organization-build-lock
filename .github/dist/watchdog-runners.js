@@ -20,14 +20,17 @@ function targetLabels(target, runners) {
   } else if (target !== "Windows-pool") {
     throw new Error("Invalid target.");
   }
-  if (runners.some((runner) => !Array.isArray(runner.labels) ||
-    runner.labels.some((label) => !label || typeof label.name !== "string"))) {
-    throw new Error("Incomplete runner inventory.");
+  // Check every member, even a host without the requested labels. A
+  // label change on an existing member must never admit a third host.
+  if (!Array.isArray(runners) || runners.some((runner) => !runner || !approved.includes(runner.name) ||
+      !Array.isArray(runner.labels) ||
+      runner.labels.some((label) => !label || typeof label.name !== "string")) ||
+      new Set(runners.map((runner) => runner.name)).size !== runners.length) {
+    throw new Error("Unexpected runner group membership.");
   }
   const matches = matchingRegisteredRunners(runners, labels.map((label) => label.toLowerCase()));
   const allowed = target === "Windows-pool" ? approved : [target];
-  if (!matches.length || matches.some((runner) => !allowed.includes(runner.name)) ||
-      new Set(matches.map((runner) => runner.name)).size !== matches.length) {
+  if (!matches.length || matches.some((runner) => !allowed.includes(runner.name))) {
     throw new Error("The labels must select only approved runners.");
   }
   return labels;

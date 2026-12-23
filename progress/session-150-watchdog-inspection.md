@@ -58,6 +58,10 @@ A missing event cannot exclude maintenance inside the service itself.
   Check the registered name and host before checkout and before inspection.
   Moving both runners to a workflow-only group would remove them from
   ordinary Unity work. No administrator change is authorized.
+  A later review found that a new label could admit a third host.
+  The first fixture accepted a third group member with only a Linux
+  label. Now reject every unapproved or duplicate member before assignment.
+  The operator must keep the group stable until completion.
 - Review found a race between path validation and open. Open from the
   verified Windows drive root with
   [OBJ_DONT_REPARSE](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes).
@@ -69,6 +73,11 @@ A missing event cannot exclude maintenance inside the service itself.
   for ordinary comments and quoted hash signs. Review also reproduced a
   hidden exit in an expandable string and a false exit after `--%`.
   Refuse ambiguous subexpressions and unquoted stop-parsing markers.
+- Bare argument text after an equals sign produced a false mutex match.
+  Accept assignments only to plain variables at a statement boundary.
+  A command option that looks like an assignment yields a digest only.
+  A comma at the end of a line can continue a command argument.
+  Reject that ambiguous continuation before interpreting the next line.
 - The runbook omitted the certificate expiry and the account lookup
   failure case. Check the documented expiry against the public certificate
   and verify that the code pins its digest. Test expired keys.
@@ -80,6 +89,9 @@ A missing event cannot exclude maintenance inside the service itself.
   It included expired and future tasks. Check actual incident windows,
   include the repeated hour on 1 November and mark unsupported schedules
   as partial. An event is still needed to establish execution.
+- A task in a Microsoft folder can still name Docker maintenance.
+  Use the folder exclusion only for time matches. Test the explicit
+  match, the generic task and disabled tasks in the same folder.
 - Local fixtures encrypt and recover synthetic evidence. They also check
   refusal of an unapproved key and a pre-existing output file.
 

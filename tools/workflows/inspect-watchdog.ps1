@@ -246,12 +246,20 @@ StartNew Stop ElapsedMilliseconds ExitCode ToString Open CreateNew ReadWrite Non
 post-job post-job.ps1 job-completed runner-completed complete completion complete-job job-complete hook completed pre-job post-job-hook
 '@
     $binaries = Get-CanonicalWords 'DockerRunnerWatchdog.exe DockerRunnerWatchdog.dll'
+    # A newline after a comma or incomplete expression need not start
+    # a statement. Keep this state across whitespace and comments.
+    $continuations = Get-CanonicalWords @'
+, = += + - * / % ! . :: ? : -not -and -or -xor -band -bor -bxor -bnot -shl -shr -as -is -isnot -join -f
+-eq -ne -gt -ge -lt -le -in -notin -contains -notcontains -like -notlike -match -notmatch -replace -split
+'@
     $aliases = @{}
     $pairs = @{ '(' = ')'; '@(' = ')'; '[' = ']'; '{' = '}'; '@{' = '}' }
     $expected = [Collections.Generic.Stack[string]]::new()
     $script = [Text.StringBuilder]::new()
     $count = 0
     $previous = ''
+    $continued = $false
+    $assignmentTarget = $false
     $expectVerb = $false
     $flags = $null
     $process = $false
@@ -262,7 +270,10 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
         # An escaped separator can turn an argument into apparent syntax.
         if (!$token.Groups['quoted'].Success -and $token.Value.Contains([char]96) -and
             $token.Value -notmatch '\A\x60\r?\n\z') { throw 'Unsupported hook text.' }
-        if ($token.Groups['skip'].Success) { continue }
+        if ($token.Groups['skip'].Success) {
+            if ($continued -and $token.Value.Contains([char]10)) { throw 'Unsupported hook text.' }
+            continue
+        }
         if ($token.Groups['comment'].Success) {
             # A hash inside a bare argument does not start a comment.
             if ($token.Index -gt 0 -and $source[$token.Index - 1] -notmatch '[ \t\r\n;]') {
@@ -289,8 +300,10 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
         }
         if (++$count -gt 8192 -or $token.Groups['unsupported'].Success) { throw 'Unsupported hook text.' }
         if ($token.Groups['newline'].Success) {
+            if ($continued) { throw 'Unsupported hook text.' }
             $null = $script.Append([char]10)
             $previous = ''
+            $assignmentTarget = $false
             $expectVerb = $false
             continue
         }
@@ -304,12 +317,20 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
             if ($quote -eq '"' -and ($value -creplace '\$\(\$[A-Za-z_][A-Za-z_0-9]*\)', '').Contains('$(')) {
                 throw 'Unsupported hook text.'
             }
+        } elseif ($value -in '=', '+=' -and !$assignmentTarget) {
+            # A bare argument such as tag=value cannot start an expression.
+            throw 'Unsupported hook text.'
         } elseif ($pairs.ContainsKey($value)) {
             if ($expected.Count -ge 128) { throw 'Too much nesting.' }
             $expected.Push($pairs[$value])
         } elseif ($value -in ')', ']', '}') {
             if (!$expected.Count -or $expected.Pop() -ne $value) { throw 'Unbalanced hook text.' }
         }
+        # Also recognize case-sensitive and case-insensitive comparisons.
+        $continued = !$quote -and ($continuations.ContainsKey($value) -or
+            ($value -match '\A-[ci]([a-z]+)\z' -and $continuations.ContainsKey('-' + $Matches[1])))
+        $assignmentTarget = $previous -in '', ';', '{' -and $token.Groups['variable'].Success -and
+            $value -match '\A\$(?:env:)?[a-z_][a-z_0-9]*\z'
         $statementStart = $previous -in '', ';', '|', '||', '&&', '{', '}', '(', '@(', '&'
         if ($statementStart) {
             $flags = $null

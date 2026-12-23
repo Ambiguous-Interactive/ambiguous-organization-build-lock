@@ -54,6 +54,16 @@ test("watchdog preflight rejects unrelated hosts before publishing or selecting 
       });
     }
   }
+  for (const inventory of [
+    [eli, dad, { name: "unrelated-runner-fixture", labels: [{ name: "Linux" }] }],
+    [eli, dad, { name: "ELI-MACHINE", labels: [] }],
+    [eli, dad, { name: "DAD-MACHINE", labels: [] }]
+  ]) {
+    assert.throws(() => targetLabels("ELI-MACHINE", inventory), (error) => {
+      assert.doesNotMatch(error.message, /unrelated-runner-fixture|Linux|ELI-MACHINE|DAD-MACHINE/);
+      return true;
+    });
+  }
   assert.throws(() => targetLabels("unapproved", [eli, dad]));
   assert.throws(() => targetLabels("ELI-MACHINE", [dad]));
   assert.throws(() => targetLabels("DAD-MACHINE", [eli, runner("DAD-MACHINE")]));
@@ -65,7 +75,7 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
   const {
     fs, jsonResponse, testAppPrivateKey, withEnvironment, withTempFile, withImmediateTimers, withMockedFetch
   } = require("./build-lock-support.js");
-  for (const scenario of ["service outage", "extra runner", "other group", "inherited", "ambiguous",
+  for (const scenario of ["service outage", "extra runner", "unmatched runner", "other group", "inherited", "ambiguous",
     "duplicate runner", "wrong ref", "group count", "runner count", "partial group", "partial runner",
     "group id", "approved"]) {
     let inventoryReads = 0;
@@ -97,6 +107,9 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
       const labels = ["self-hosted", "Windows", "RAM-64GB"].map((name) => ({ name }));
       const runners = [{ id: 1, name: "ELI-MACHINE", labels }];
       if (scenario === "extra runner") runners.push({ id: 2, name: "unrelated-runner-fixture", labels });
+      if (scenario === "unmatched runner") runners.push({
+        id: 2, name: "unrelated-runner-fixture", labels: [{ name: "Linux" }]
+      });
       if (scenario === "duplicate runner") runners.push({ id: 1, name: "DAD-MACHINE", labels });
       if (searchParams.get("page") !== "1") return jsonResponse(200, { total_count: 1, runners: [] });
       const count = scenario === "runner count" ? 0 : scenario === "partial runner" ? 2 : runners.length;

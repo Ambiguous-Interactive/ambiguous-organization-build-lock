@@ -83,6 +83,26 @@ if ($report.items[0].match -cne 'watchdog' -or $report.items[1].match -cne 'sche
     $report.items[0].id -ceq $report.items[1].id -or
     $report.items[0].result -cne 'success' -or $report.items[2].result -cne 'unknown' -or
     $report.items[0].events.Count -ne 2 -or $json -match '09:40:00') { throw 'Unexpected task evidence.' }
+
+# Only the enabled, explicitly named maintenance task qualifies in this folder.
+$script:inputTasks = @(
+    New-SampleTask 'Docker Prune' '2026-12-20T22:00:00Z' 1 'secret' '\Microsoft\Windows\Docker\'
+    New-SampleTask 'private windows' $boundary 1 'secret' '\Microsoft\Windows\Docker\'
+    New-SampleTask 'Runner Cleanup' $boundary 1 'secret' '\Microsoft\Windows\Docker\'
+    New-SampleTask 'Docker Restart' $boundary 1 'secret' '\Microsoft\Windows\Docker\'
+)
+$script:inputTasks[2].State = 'Disabled'
+$script:inputTasks[3].Settings.Enabled = $false
+$script:reads = @()
+$script:queries = @()
+$report = Get-MaintenanceReport
+if ($report.status -cne 'observed' -or $report.items.Count -ne 1 -or
+    $report.items[0].match -cne 'runner-maintenance' -or $script:reads.Count -ne 1 -or
+    $script:queries.Count -ne 1 -or $script:queries[0].TaskName -cne '\Microsoft\Windows\Docker\Docker Prune' -or
+    ($report | ConvertTo-Json -Compress -Depth 6) -match 'private|secret|command|Microsoft|Docker Prune') {
+    throw 'Incorrect maintenance scope or privacy in a Microsoft task folder.'
+}
+
 function Get-ScheduledTask { throw 'private access error' }
 if ((Get-MaintenanceReport).status -cne 'unavailable') { throw 'An inaccessible inventory is unknown.' }
 
