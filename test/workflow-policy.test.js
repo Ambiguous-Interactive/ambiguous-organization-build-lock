@@ -30,6 +30,7 @@ const expectedWorkflowJobs = new Map([
   ["reaper-delivery-audit.yml", ["audit"]],
   ["reap-stale-locks.yml", ["reap"]]
 ]);
+const watchdogHostCheck = "if ($env:RUNNER_NAME -cnotin 'DAD-MACHINE','ELI-MACHINE' -or [Environment]::MachineName -cne $env:RUNNER_NAME -or $env:TARGET -cnotin 'Windows-pool',$env:RUNNER_NAME) { throw 'Unexpected host.' }";
 const expectedWorkflowRunScriptSignatures = new Map([
   [
     "auto-release.yml",
@@ -70,7 +71,7 @@ const expectedWorkflowRunScriptSignatures = new Map([
     ]
   ],
   ["devcontainer.yml", []],
-  ["inspect-runner-watchdog.yml", ['test "$GITHUB_REF" = refs/heads/main', "node .github/dist/watchdog-runners.js", "./tools/workflows/inspect-watchdog.ps1"]],
+  ["inspect-runner-watchdog.yml", ['test "$GITHUB_REF" = refs/heads/main', "node .github/dist/watchdog-runners.js", watchdogHostCheck, "./tools/workflows/inspect-watchdog.ps1"]],
   [
     "qualify-native-unity-license.yml",
     [
@@ -3562,7 +3563,11 @@ test("only a reviewed manual run can inspect the watchdog and upload one ciphert
   assert.equal(preflight.at(-1).id, "check");
   assert.equal(preflight.at(-1).env.TARGET, "${{ inputs.target }}");
   assert.doesNotMatch(text, /inputs.recipient/);
-  const steps = workflowJobStepMaps(text, "inspect");
+  const [guard, ...steps] = workflowJobStepMaps(text, "inspect");
+  assert.equal(guard.run, watchdogHostCheck);
+  assert.equal(guard.shell, "pwsh");
+  assert.deepEqual(guard.env, { TARGET: "${{ inputs.target }}" });
+  assert.equal(guard.if, undefined);
   assert.equal(steps.length, 3);
   assert.match(steps[0].uses, /^actions\/checkout@[a-f0-9]{40}$/);
   assert.deepEqual(steps[0].with, { "persist-credentials": "false" });

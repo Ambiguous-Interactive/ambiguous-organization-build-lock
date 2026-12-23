@@ -51,6 +51,11 @@ jobs:
       labels: ${{ fromJSON(needs.runner-preflight.outputs.labels) }}
     timeout-minutes: 5
     steps:
+      - name: Verify the assigned machine before checkout
+        shell: pwsh
+        env:
+          TARGET: ${{ inputs.target }}
+        run: if ($env:RUNNER_NAME -cnotin 'DAD-MACHINE','ELI-MACHINE' -or [Environment]::MachineName -cne $env:RUNNER_NAME -or $env:TARGET -cnotin 'Windows-pool',$env:RUNNER_NAME) { throw 'Unexpected host.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

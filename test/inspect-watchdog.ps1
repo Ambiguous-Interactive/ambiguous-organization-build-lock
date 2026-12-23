@@ -119,12 +119,22 @@ exit $local1 . ExitCode
 '@
     ) { throw 'Keep quote boundaries, unquoted syntax and consistent aliases.' }
 
+    [IO.File]::WriteAllText($hook, 'Write-Output prefix`; exit')
+    Assert-DigestOnly $hook
+    [IO.File]::WriteAllText($hook, @'
+Write-Output "private`; exit" 'private`| exit'
+& 'DockerRunnerWatchdog.exe' `
+    job-completed
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if ($summary -match 'private|exit' -or $summary -notmatch 'DockerRunnerWatchdog.exe.*job-completed') {
+        throw 'Keep quoted data private and preserve command continuations.'
+    }
     # The scan must give the same result when a named module is absent.
     $module = Join-Path $root 'synthetic-out-of-scope.psm1'
     $directive = @'
 using module 'MODULE_PATH'
 #requires -Modules 'MODULE_PATH'
-us`ing mo`dule 'MODULE_PATH'
 using `
     module 'MODULE_PATH'
 exit 0
@@ -132,7 +142,10 @@ exit 0
     [IO.File]::WriteAllText($hook, $directive.Replace('MODULE_PATH', $module))
     [IO.File]::WriteAllText($module, "throw 'Do not load a named module.'")
     $withModule = Read-CompletionScript $hook
+    [IO.File]::WriteAllText($hook, 'us`ing mo`dule "' + $module + '"')
+    Assert-DigestOnly $hook
     [IO.File]::Delete($module)
+    [IO.File]::WriteAllText($hook, $directive.Replace('MODULE_PATH', $module))
     if ((Read-CompletionScript $hook).script -cne $withModule.script -or
         $withModule.script -match 'synthetic|scope|psm1' -or $withModule.script -notmatch 'exit <redacted>') {
         throw 'The scan must ignore module references.'
@@ -149,6 +162,9 @@ exit 0
         '"exit'
         '<# nested <# text #> exit #> exit 1'
         'Write-Host "$(Write-Output "exit")"'
+        'Write-Output prefix`| exit'
+        'Write-Output prefix`# exit'
+        'Write-Output ${prefix`;exit}'
         (';' * 8193)
         ('(' * 1024 + ')' * 1024)
     )) {
@@ -176,13 +192,22 @@ exit 0
     Assert-Refusal { Read-CompletionScript (Join-Path $link 'missing.ps1') } 'Linked file or directory.'
     [IO.File]::WriteAllText((Join-Path $folder 'post-job.ps1'), 'exit 0')
     Assert-Refusal { Read-CompletionScript (Join-Path $link 'post-job.ps1') } 'Linked file or directory.'
+    if ($IsWindows) {
+        # Exercise the open itself, before the separate final identity check.
+        $unexpected = [WatchdogInspection]::OpenWithoutReparse((Join-Path $link 'post-job.ps1'))
+        if ($null -ne $unexpected) {
+            $unexpected.Dispose()
+            throw 'The native open followed a directory junction.'
+        }
+    }
     [IO.Directory]::Delete($link)
 
     [IO.File]::WriteAllText($hook, 'exit 0')
     $binary = Join-Path $root 'DockerRunnerWatchdog.exe'
     if ($IsWindows) {
-        $handle = [IO.File]::OpenRead($hook)
+        $handle = Open-InspectionFile $hook 65536
         try {
+            if ($handle.CanWrite) { throw 'The inspection must use a read-only handle.' }
             if (Test-InspectionHandle $handle $binary) { throw 'The handle belongs to another path.' }
         } finally {
             $handle.Dispose()

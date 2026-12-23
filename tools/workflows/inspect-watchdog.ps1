@@ -11,13 +11,9 @@ function Assert-RegularPath([string]$Path) {
     }
 }
 
-function Test-InspectionHandle([IO.FileStream]$File, [string]$Path) {
-    if (!$IsWindows) {
-        # Only synthetic fixtures run outside Windows.
-        return !(Get-Item -LiteralPath $Path -Force).LinkType
-    }
+function Initialize-InspectionType {
     if (!('WatchdogInspection' -as [type])) {
-        # Both calls inspect the handle we read. Never compile any hook text.
+        # Compile only this fixed helper. Never compile hook text.
         Add-Type -TypeDefinition @'
 using System;
 using System.IO;
@@ -28,36 +24,120 @@ using Microsoft.Win32.SafeHandles;
 
 public static class WatchdogInspection {
     [StructLayout(LayoutKind.Sequential)]
+    private struct UnicodeString {
+        public ushort Length, MaximumLength;
+        public IntPtr Buffer;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ObjectAttributes {
+        public uint Length;
+        public IntPtr RootDirectory, ObjectName;
+        public uint Attributes;
+        public IntPtr SecurityDescriptor, SecurityQualityOfService;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoStatusBlock {
+        public IntPtr Status, Information;
+    }
+    [StructLayout(LayoutKind.Sequential)]
     private struct FileInfo {
         public FileAttributes Attributes;
         public FILETIME Created, Accessed, Written;
         public uint VolumeSerial, SizeHigh, SizeLow, NumberOfLinks, IndexHigh, IndexLow;
     }
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share,
+        IntPtr security, FileMode mode, uint flags, IntPtr template);
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    private static extern uint NtOpenFile(out SafeFileHandle file, uint access, ref ObjectAttributes attributes,
+        out IoStatusBlock status, FileShare share, uint options);
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
 
-    public static bool Check(SafeFileHandle file, string expected) {
-        if (!GetFileInformationByHandle(file, out var info) || info.NumberOfLinks != 1 ||
-            (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
+    public static bool Check(SafeFileHandle file, string expected, bool root) {
+        if (file.IsInvalid || !GetFileInformationByHandle(file, out var info) ||
+            (info.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            info.Attributes.HasFlag(FileAttributes.Directory) != root ||
+            (!root && info.NumberOfLinks != 1)) return false;
         string full = @"\\?\" + expected;
         var name = new StringBuilder(full.Length + 1);
         return GetFinalPathNameByHandleW(file, name, (uint)name.Capacity, 0) == full.Length &&
             string.Equals(name.ToString(), full, StringComparison.OrdinalIgnoreCase);
     }
+
+    public static SafeFileHandle OpenWithoutReparse(string path) {
+        const uint FILE_TRAVERSE = 0x20, FILE_READ_ATTRIBUTES = 0x80, FILE_READ_DATA = 1, SYNCHRONIZE = 0x100000;
+        const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+        const uint OBJ_CASE_INSENSITIVE = 0x40, OBJ_DONT_REPARSE = 0x1000;
+        const uint FILE_SYNCHRONOUS_IO_NONALERT = 0x20, FILE_NON_DIRECTORY_FILE = 0x40;
+        const uint STATUS_REPARSE_POINT_ENCOUNTERED = 0xC000050B;
+
+        // Resolve only the drive here. Open all remaining components in
+        // one operation that rejects reparses during name resolution.
+        string drive = Path.GetPathRoot(path);
+        if (drive.Length != 3 || drive[1] != ':' || path.Length == 3 || path.IndexOf(':', 2) >= 0)
+            throw new IOException("Invalid local path.");
+        using var root = CreateFileW(drive, FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
+            FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, FileMode.Open,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+        if (!Check(root, drive, true)) throw new IOException("Unexpected drive root.");
+
+        string relative = path.Substring(drive.Length);
+        var name = new UnicodeString {
+            Length = checked((ushort)(relative.Length * 2)),
+            MaximumLength = checked((ushort)(relative.Length * 2 + 2))
+        };
+        var attributes = new ObjectAttributes {
+            Length = (uint)Marshal.SizeOf<ObjectAttributes>(),
+            RootDirectory = root.DangerousGetHandle(),
+            Attributes = OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE
+        };
+        try {
+            name.Buffer = Marshal.StringToHGlobalUni(relative);
+            attributes.ObjectName = Marshal.AllocHGlobal(Marshal.SizeOf<UnicodeString>());
+            Marshal.StructureToPtr(name, attributes.ObjectName, false);
+            uint status = NtOpenFile(out var file, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                ref attributes, out _, FileShare.Read, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+            if (status == 0 && !file.IsInvalid) return file;
+            file?.Dispose();
+            if (status == STATUS_REPARSE_POINT_ENCOUNTERED) return null;
+            throw new IOException("Cannot open inspection file.");
+        } finally {
+            Marshal.FreeHGlobal(attributes.ObjectName);
+            Marshal.FreeHGlobal(name.Buffer);
+        }
+    }
 }
 '@
     }
-    return [WatchdogInspection]::Check($File.SafeFileHandle, $Path)
+}
+
+function Test-InspectionHandle([IO.FileStream]$File, [string]$Path) {
+    if ($IsWindows) { return [WatchdogInspection]::Check($File.SafeFileHandle, $Path, $false) }
+    return !(Get-Item -LiteralPath $Path -Force).LinkType
 }
 
 function Open-InspectionFile([string]$Path, [long]$Limit) {
     if (![IO.Path]::IsPathFullyQualified($Path) -or [IO.Path]::GetFullPath($Path) -cne $Path) {
         throw 'Invalid path.'
     }
-    Assert-RegularPath $Path
-    $file = [IO.File]::OpenRead($Path)
+    if ($IsWindows) {
+        Initialize-InspectionType
+        $handle = [WatchdogInspection]::OpenWithoutReparse($Path)
+        if ($null -eq $handle) { throw 'Linked file or directory.' }
+        try {
+            $file = [IO.FileStream]::new($handle, [IO.FileAccess]::Read)
+        } catch {
+            $handle.Dispose()
+            throw
+        }
+    } else {
+        # Only synthetic fixtures run outside Windows.
+        Assert-RegularPath $Path
+        $file = [IO.File]::OpenRead($Path)
+    }
     try {
         if (!(Test-InspectionHandle $file $Path)) { throw 'Unexpected file identity.' }
         if ($file.Length -lt 1 -or $file.Length -gt $Limit) { throw 'Invalid file size.' }
@@ -175,6 +255,9 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
     $expectMember = $false
     $lastEnd = -1
     foreach ($token in $scan.Matches($source)) {
+        # An escaped separator can turn an argument into apparent syntax.
+        if (!$token.Groups['quoted'].Success -and $token.Value.Contains([char]96) -and
+            $token.Value -notmatch '\A\x60\r?\n\z') { throw 'Unsupported hook text.' }
         if ($token.Groups['skip'].Success) { continue }
         if ($token.Groups['comment'].Success) {
             if ($token.Value.IndexOf('<#', 2, [StringComparison]::Ordinal) -ge 0) { throw 'Unsupported hook text.' }

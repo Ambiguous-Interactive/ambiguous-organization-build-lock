@@ -41,6 +41,16 @@ No installation, service change, deliberate outage or lock repair is in scope.
   The scanner now hides numeric values and quoted data. The fixtures
   check collisions with known commands and arguments. Further tests
   cover a filename in an assignment and a member name in a message.
+- A change to the labels can change assignment after preflight.
+  Check the registered name and host before checkout and before inspection.
+  Moving both runners to a workflow-only group would remove them from
+  ordinary Unity work. No administrator change is authorized.
+- Review found a race between path validation and open. Open from the
+  verified Windows drive root with
+  [OBJ_DONT_REPARSE](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes).
+  The Windows fixture checks that the open itself rejects a junction.
+- An escaped separator made an argument appear to start a command.
+  An unsupported escape now leaves only the script digest.
 - Local fixtures encrypt and recover synthetic evidence. They also check
   refusal of an unapproved key and a pre-existing output file.
 

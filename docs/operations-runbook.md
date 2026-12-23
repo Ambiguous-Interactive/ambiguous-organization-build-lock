@@ -621,9 +621,12 @@ protected `main`. Supply the reviewed SHA and target. The owner account
 must dispatch the run and any rerun. The hosted job checks the exact ref
 before checkout. It checks all label matches in the organization's default
 runner group. The Windows job requires the same group and labels. Use
-`Windows-pool` only when either approved host is acceptable. The script
-checks both the registered name and the computer name.
-Normal runner hooks still run on the job. It uses no Unity license.
+`Windows-pool` only when either approved host is acceptable. Keep group
+membership and labels stable until the run ends. A label change can
+change assignment after preflight. Normal runner hooks can run on
+assignment before any workflow step. The first step checks the registered
+name and the computer name before checkout. The script checks them again
+before reading any files. This job uses no Unity license.
 
 The workflow pins a short-lived public encryption certificate. The private
 key stays with the operator. The artifact contains one CMS message and
