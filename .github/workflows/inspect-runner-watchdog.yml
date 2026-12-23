@@ -27,6 +27,8 @@ jobs:
       labels: ${{ steps.check.outputs.labels }}
     timeout-minutes: 5
     steps:
+      - name: Require the exact main ref before checkout
+        run: test "$GITHUB_REF" = refs/heads/main
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -44,7 +46,9 @@ jobs:
   inspect:
     needs: runner-preflight
     if: github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.expected-head-sha && github.actor_id == '1045249' && github.actor == github.triggering_actor
-    runs-on: ${{ fromJSON(needs.runner-preflight.outputs.labels) }}
+    runs-on:
+      group: org/default
+      labels: ${{ fromJSON(needs.runner-preflight.outputs.labels) }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

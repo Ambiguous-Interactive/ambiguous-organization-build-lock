@@ -618,9 +618,11 @@ Windows services, gates and permissions to the runner administrator.
 For #425, the owner authorized read-only inspection on DAD-MACHINE
 and ELI-MACHINE. Use **Inspect the Windows runner completion hook** only on
 protected `main`. Supply the reviewed SHA and target. The owner account
-must dispatch the run and any rerun. The hosted job checks the selected
-labels before it schedules any Windows job. Use `Windows-pool` only when
-either approved host is acceptable. The script checks both identities.
+must dispatch the run and any rerun. The hosted job checks the exact ref
+before checkout. It checks all label matches in the organization's default
+runner group. The Windows job requires the same group and labels. Use
+`Windows-pool` only when either approved host is acceptable. The script
+checks both the registered name and the computer name.
 Normal runner hooks still run on the job. It uses no Unity license.
 
 The workflow pins a short-lived public encryption certificate. The private
@@ -630,7 +632,9 @@ before local decryption. Never put a key, hook, account name or decrypted
 report in an issue, log or commit.
 
 The report identifies the script by SHA-256 and includes a sanitized token
-sequence. Treat that sequence as diagnostic evidence only. `unsupported`
+sequence. The scanner hides numbers, comments and arbitrary strings.
+It keeps fixed names in recognized commands and file arguments.
+Treat that sequence as diagnostic evidence only. `unsupported`
 means the script was readable but the scan could not safely summarize it.
 `unavailable` means the tool could not read a permitted file. Service and
 runner accounts appear only as categories. Binary hashes identify files at

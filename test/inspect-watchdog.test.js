@@ -47,27 +47,42 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
   const {
     fs, jsonResponse, testAppPrivateKey, withEnvironment, withTempFile, withImmediateTimers, withMockedFetch
   } = require("./build-lock-support.js");
-  for (const scenario of ["service outage", "extra runner", "approved"]) {
+  for (const scenario of ["service outage", "extra runner", "other group", "inherited", "ambiguous",
+    "duplicate runner", "wrong ref", "group count", "runner count", "partial group", "partial runner",
+    "group id", "approved"]) {
+    let inventoryReads = 0;
     await withTempFile((file) => withEnvironment({
       GITHUB_REPOSITORY: "Ambiguous-Interactive/ambiguous-organization-build-lock",
+      GITHUB_REF: scenario === "wrong ref" ? "refs/heads/Main" : "refs/heads/main",
       GITHUB_OUTPUT: file, BUILD_LOCK_READER_APP_ID: "123", BUILD_LOCK_READER_APP_PRIVATE_KEY: testAppPrivateKey,
       TARGET: "Windows-pool"
     }, () => withImmediateTimers(() => withMockedFetch(async (url, request) => {
-      const { pathname } = new URL(url);
+      inventoryReads += 1;
+      const { pathname, searchParams } = new URL(url);
       if (pathname.endsWith("/installation")) return jsonResponse(200, { id: 1 });
       if (pathname.endsWith("/access_tokens")) {
         assert.deepEqual(JSON.parse(request.body), { permissions: { organization_self_hosted_runners: "read" } });
         return jsonResponse(201, { token: "reader", expires_at: "2099-01-01T00:00:00Z" });
       }
       if (pathname.endsWith("/runner-groups")) {
-        return jsonResponse(200, { total_count: 1, runner_groups: [{ id: 42 }] });
+        const groups = [{
+          id: 42, name: scenario === "other group" ? "other" : "Default", default: true, inherited: scenario === "inherited"
+        }];
+        if (scenario === "ambiguous") groups.push({ ...groups[0], id: 47, name: "default" });
+        if (scenario === "group id") groups.push({ ...groups[0], name: "other", default: false });
+        if (searchParams.get("page") !== "1") return jsonResponse(200, { total_count: 1, runner_groups: [] });
+        const count = scenario === "group count" ? 0 : scenario === "partial group" ? 2 : groups.length;
+        return jsonResponse(200, { total_count: count, runner_groups: groups });
       }
       assert.ok(pathname.endsWith("/runner-groups/42/runners"));
       if (scenario === "service outage") return jsonResponse(503, { message: "unrelated-runner-fixture" });
       const labels = ["self-hosted", "Windows", "RAM-64GB"].map((name) => ({ name }));
       const runners = [{ id: 1, name: "ELI-MACHINE", labels }];
       if (scenario === "extra runner") runners.push({ id: 2, name: "unrelated-runner-fixture", labels });
-      return jsonResponse(200, { total_count: runners.length, runners });
+      if (scenario === "duplicate runner") runners.push({ id: 1, name: "DAD-MACHINE", labels });
+      if (searchParams.get("page") !== "1") return jsonResponse(200, { total_count: 1, runners: [] });
+      const count = scenario === "runner count" ? 0 : scenario === "partial runner" ? 2 : runners.length;
+      return jsonResponse(200, { total_count: count, runners });
     }, async (logs) => {
       if (scenario === "approved") {
         await preflight();
@@ -76,6 +91,9 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
         await assert.rejects(preflight);
         assert.equal(fs.readFileSync(file, "utf8"), "");
       }
+      if (scenario === "wrong ref") assert.equal(inventoryReads, 0);
+      if (scenario === "partial group") assert.equal(inventoryReads, 3);
+      if (scenario === "partial runner") assert.equal(inventoryReads, 4);
       assert.doesNotMatch(logs.join("\n"), /runner-groups|unrelated-runner-fixture|access_tokens/);
     }))));
   }

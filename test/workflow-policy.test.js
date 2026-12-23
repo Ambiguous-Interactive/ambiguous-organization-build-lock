@@ -70,7 +70,7 @@ const expectedWorkflowRunScriptSignatures = new Map([
     ]
   ],
   ["devcontainer.yml", []],
-  ["inspect-runner-watchdog.yml", ["node .github/dist/watchdog-runners.js", "./tools/workflows/inspect-watchdog.ps1"]],
+  ["inspect-runner-watchdog.yml", ['test "$GITHUB_REF" = refs/heads/main', "node .github/dist/watchdog-runners.js", "./tools/workflows/inspect-watchdog.ps1"]],
   [
     "qualify-native-unity-license.yml",
     [
@@ -3552,11 +3552,12 @@ test("only a reviewed manual run can inspect the watchdog and upload one ciphert
     assert.doesNotMatch(job.text, /continue-on-error|permissions:|always\(\)/);
     if (job.name === "inspect") {
       assert.match(job.text, /^    needs: runner-preflight$/m);
-      assert.ok(job.text.includes("    runs-on: ${{ fromJSON(needs.runner-preflight.outputs.labels) }}"));
+      assert.ok(job.text.includes("    runs-on:\n      group: org/default\n      labels: ${{ fromJSON(needs.runner-preflight.outputs.labels) }}"));
       assert.doesNotMatch(job.text, /secrets\.|github\.token|BUILD_LOCK|UNITY_/i);
     }
   }
   const preflight = workflowJobStepMaps(text, "runner-preflight");
+  assert.equal(preflight[0].run, 'test "$GITHUB_REF" = refs/heads/main');
   assert.equal(preflight.at(-1).run, "node .github/dist/watchdog-runners.js");
   assert.equal(preflight.at(-1).id, "check");
   assert.equal(preflight.at(-1).env.TARGET, "${{ inputs.target }}");

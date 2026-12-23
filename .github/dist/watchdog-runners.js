@@ -4,7 +4,8 @@ const fs = require("node:fs");
 const { api, createGitHubAppAuth } = require("./build-lock.js");
 const {
   matchingRegisteredRunners,
-  readAccessibleOrganizationRunners,
+  readAllRunnerGroups,
+  readAllGroupRunners,
   runnerInventoryApiOptions,
   RUNNER_INVENTORY_TIMEOUT_MS
 } = require("./check-unity-runners.js");
@@ -36,7 +37,8 @@ async function preflight() {
   const owner = "Ambiguous-Interactive";
   const repository = "ambiguous-organization-build-lock";
   const appId = process.env.BUILD_LOCK_READER_APP_ID;
-  if (process.env.GITHUB_REPOSITORY !== `${owner}/${repository}` || !/^[1-9][0-9]*$/.test(appId)) {
+  if (process.env.GITHUB_REF !== "refs/heads/main" ||
+      process.env.GITHUB_REPOSITORY !== `${owner}/${repository}` || !/^[1-9][0-9]*$/.test(appId)) {
     throw new Error("Invalid inspection context.");
   }
   // Shared retry warnings can include the group ID and API response.
@@ -47,9 +49,27 @@ async function preflight() {
     permissions: { organization_self_hosted_runners: "read" },
     apiOptions
   });
-  const runners = await readAccessibleOrganizationRunners(owner, repository, (path) =>
-    api("GET", path, undefined, auth, apiOptions)
+  // Match the workflow's org/default group. A repository runner with
+  // the same labels must never receive the job.
+  // This fleet fits on one page. Never combine changing inventories.
+  const inventory = (field) => async (path) => {
+    const page = await api("GET", path, undefined, auth, apiOptions);
+    const rows = page?.[field];
+    if (!Array.isArray(rows) || rows.length !== page.total_count || rows.length > 100 ||
+        rows.some((row) => !Number.isSafeInteger(row?.id) || row.id <= 0 ||
+          typeof row.name !== "string" || !row.name) ||
+        new Set(rows.map((row) => row.id)).size !== rows.length) {
+      throw new Error("Incomplete runner inventory.");
+    }
+    return page;
+  };
+  const groups = (await readAllRunnerGroups(owner, repository, inventory("runner_groups"), 1)).filter(
+    (group) => group.name.toLowerCase() === "default" && group.inherited === false
   );
+  if (groups.length !== 1 || groups[0].default !== true) {
+    throw new Error("The approved runner group is missing or ambiguous.");
+  }
+  const runners = await readAllGroupRunners(owner, groups[0].id, inventory("runners"), 1);
   const labels = targetLabels(process.env.TARGET, runners);
   fs.appendFileSync(process.env.GITHUB_OUTPUT, `labels=${JSON.stringify(labels)}\n`);
 }

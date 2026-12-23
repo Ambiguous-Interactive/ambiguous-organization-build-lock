@@ -98,6 +98,12 @@ function Read-CompletionScript([string]$Path) {
     return $result
 }
 
+function Get-CanonicalWords([string]$Words) {
+    $dictionary = @{}
+    foreach ($word in $Words -split '\s+') { $dictionary[$word] = $word }
+    return $dictionary
+}
+
 function Get-RedactedScript([byte[]]$Bytes) {
     $encoding = [Text.UTF8Encoding]::new($false, $true)
     if ($bytes.Length -gt 1 -and $bytes[0] -eq 255 -and $bytes[1] -eq 254) {
@@ -114,6 +120,7 @@ function Get-RedactedScript([byte[]]$Bytes) {
 | (?<quoted> '(?: '' | [^'] )*' | "(?: "" | \x60[\s\S] | [^"\x60] )*" )
 | (?<unsupported> <\# | @["'] | ["'] | \p{Pi} | \p{Pf} | \x00 )
 | (?<variable> \$(?: \{ [^}\r\n]+ \} | [\w?:]+ ) )
+| (?<type> \[ [a-z][\w.]* \] )
 | (?: [a-z]: | \w+ ) \\ [^\s"'()\[\]{},;\x60|&]+
 | (?: --? )? [\w][\w-]* (?: \.(?:exe|dll|ps1) )?
 | @[({] | \$\( | \|\| | && | :: | \+= | \+\+ | --
@@ -121,31 +128,52 @@ function Get-RedactedScript([byte[]]$Bytes) {
 '@
     $scan = [regex]::new($pattern, [Text.RegularExpressions.RegexOptions]::NonBacktracking, [TimeSpan]::FromSeconds(1))
 
-    # Emit only these constants, generated aliases and line breaks. Even a
-    # match returns the dictionary value, never the original token text.
-    $dictionary = @{}
-    $words = @'
+    # Match unquoted syntax in context. Never allow numeric values. A PIN
+    # can look like a timeout. Emit dictionary constants, never token text.
+    $syntax = Get-CanonicalWords @'
 ( ) [ ] { } @{} @{ @( $() $( & | || && . , ; : :: = ! + - / * += ++ -- -eq -ne -gt -ge -lt -le -not -and -or -in -match
-if elseif else switch try catch finally throw break continue return exit while do for foreach in function param begin process end
 $LASTEXITCODE $true $false $null $args $PSScriptRoot $ErrorActionPreference $env:RUNNER_NAME $env:GITHUB_JOB $env:GITHUB_RUN_ID
-Write-Host Write-Output Write-Warning Write-Error Start-Process Start-Sleep Join-Path Test-Path New-Object Out-Null Get-Process
+'@
+    $parameters = Get-CanonicalWords @'
 -FilePath -ArgumentList -Wait -PassThru -NoNewWindow -Seconds -Milliseconds -ErrorAction -Path -LiteralPath -Force
-System Threading Mutex Semaphore SemaphoreSlim TimeSpan Diagnostics Stopwatch DateTime Global SecureWaitHandles
-WaitOne WaitAny Wait Release ReleaseMutex Dispose CreateMutex new OpenExisting TryOpenExisting FromSeconds FromMinutes FromMilliseconds
-StartNew Stop ElapsedMilliseconds ExitCode ToString File Open FileMode FileShare CreateNew ReadWrite None AbandonedMutexException
-DockerRunnerWatchdog DockerRunnerWatchdog.exe DockerRunnerWatchdog.dll dotnet pwsh.exe powershell.exe
-post-job post-job.ps1 job-completed runner-completed complete completion complete-job job-complete hook completed pre-job post-job-hook --config --state-root --timeout --timeout-seconds
+'@
+    $options = Get-CanonicalWords @'
+--config --state-root --timeout --timeout-seconds
 --job-completed --post-job --runner-root --runner-name --runner-directory --data-root --install-root --root --hook --mode
 --runner --runner-id --job --gate --wait --wait-seconds --retry --retry-count --log --log-path --config-path --service
-Global\DockerRunnerWatchdog.Maintenance Global\DockerRunnerWatchdog.Log Global\DockerRunnerWatchdog.Completion
-0 1 2 3 5 10 15 30 60 90 120 250 500 1000 30000 60000 120000
 '@
-    foreach ($word in $words -split '\s+') { $dictionary[$word] = $word }
+    $statements = Get-CanonicalWords @'
+if elseif else switch try catch finally throw break continue return exit while do for foreach function param begin process end
+Write-Host Write-Output Write-Warning Write-Error
+DockerRunnerWatchdog dotnet pwsh.exe powershell.exe
+'@
+    $cmdlets = Get-CanonicalWords 'Start-Process Start-Sleep Join-Path Test-Path New-Object Out-Null Get-Process'
+    $types = Get-CanonicalWords @'
+[System.Threading.Mutex] [Threading.Mutex] [Mutex] [System.Threading.Semaphore] [Threading.Semaphore]
+[System.Threading.SemaphoreSlim] [Threading.SemaphoreSlim] [System.Threading.AbandonedMutexException] [Threading.AbandonedMutexException]
+[System.TimeSpan] [TimeSpan] [System.Diagnostics.Stopwatch] [Diagnostics.Stopwatch] [System.DateTime] [DateTime]
+[System.IO.File] [IO.File] [System.IO.FileMode] [IO.FileMode] [System.IO.FileShare] [IO.FileShare]
+'@
+    $members = Get-CanonicalWords @'
+WaitOne WaitAny Wait Release ReleaseMutex Dispose CreateMutex new OpenExisting TryOpenExisting FromSeconds FromMinutes FromMilliseconds
+StartNew Stop ElapsedMilliseconds ExitCode ToString Open CreateNew ReadWrite None
+'@
+    $verbs = Get-CanonicalWords @'
+post-job post-job.ps1 job-completed runner-completed complete completion complete-job job-complete hook completed pre-job post-job-hook
+'@
+    $binaries = Get-CanonicalWords 'DockerRunnerWatchdog.exe DockerRunnerWatchdog.dll'
     $aliases = @{}
     $pairs = @{ '(' = ')'; '@(' = ')'; '$(' = ')'; '[' = ']'; '{' = '}'; '@{' = '}' }
     $expected = [Collections.Generic.Stack[string]]::new()
     $script = [Text.StringBuilder]::new()
     $count = 0
+    $previous = ''
+    $expectVerb = $false
+    $flags = $null
+    $process = $false
+    $receiver = ''
+    $expectMember = $false
+    $lastEnd = -1
     foreach ($token in $scan.Matches($source)) {
         if ($token.Groups['skip'].Success) { continue }
         if ($token.Groups['comment'].Success) {
@@ -155,6 +183,8 @@ Global\DockerRunnerWatchdog.Maintenance Global\DockerRunnerWatchdog.Log Global\D
         if (++$count -gt 8192 -or $token.Groups['unsupported'].Success) { throw 'Unsupported hook text.' }
         if ($token.Groups['newline'].Success) {
             $null = $script.Append([char]10)
+            $previous = ''
+            $expectVerb = $false
             continue
         }
         $value = $token.Value
@@ -172,16 +202,53 @@ Global\DockerRunnerWatchdog.Maintenance Global\DockerRunnerWatchdog.Log Global\D
         } elseif ($value -in ')', ']', '}') {
             if (!$expected.Count -or $expected.Pop() -ne $value) { throw 'Unbalanced hook text.' }
         }
-        if ($dictionary.ContainsKey($value)) {
-            $label = $dictionary[$value]
+        $statementStart = $previous -in '', ';', '|', '||', '&&', '{', '}', '(', '@(', '$(', '&'
+        if ($statementStart) {
+            $flags = $null
+            $process = $false
+        }
+        $filePosition = ($statementStart -and !$quote) -or $previous -in '&', 'dotnet' -or
+            ($process -and $previous -eq '-FilePath')
+        $expressionStart = $statementStart -or $previous -in '=', 'return', 'exit', 'throw', 'catch'
+        $adjacent = $token.Index -eq $lastEnd
+        if ($filePosition -and $value -match '(?:\A|[\\/])(DockerRunnerWatchdog\.(?:exe|dll))\z') {
+            $label = $binaries[$Matches[1]]
+        } elseif ($quote) {
+            # All other quoted text is data, even when it matches syntax.
+            $label = '<redacted>'
+        } elseif ($syntax.ContainsKey($value)) {
+            $label = $syntax[$value]
         } elseif ($token.Groups['variable'].Success) {
             if (!$aliases.ContainsKey($value)) { $aliases[$value] = '$local' + ($aliases.Count + 1) }
             $label = $aliases[$value]
-        } elseif ($value -match '\\(DockerRunnerWatchdog\.(exe|dll))\z') {
-            $label = $dictionary[$Matches[1]]
+        } elseif ($expectVerb -and $verbs.ContainsKey($value)) {
+            $label = $verbs[$value]
+        } elseif ($flags -and $flags.ContainsKey($value)) {
+            $label = $flags[$value]
+        } elseif ($expressionStart -and $token.Groups['type'].Success -and $types.ContainsKey($value)) {
+            $label = $types[$value]
+        } elseif ($adjacent -and $expectMember -and $members.ContainsKey($value)) {
+            $label = $members[$value]
+        } elseif ($statementStart -and $statements.ContainsKey($value)) {
+            $label = $statements[$value]
+        } elseif (($statementStart -or $previous -eq '=') -and $cmdlets.ContainsKey($value)) {
+            $label = $cmdlets[$value]
+            $process = $label -eq 'Start-Process'
+            $flags = $parameters
         } else {
             $label = '<redacted>'
         }
+        $expectVerb = (($statementStart -or $previous -eq 'dotnet') -and $binaries.ContainsKey($label)) -or
+            $label -eq 'DockerRunnerWatchdog' -or
+            ($previous -eq '&' -and $token.Groups['variable'].Success)
+        if ($expectVerb) { $flags = $options }
+        # Only adjacent variable.member and [Type]::member forms qualify.
+        $expectMember = $adjacent -and $receiver -and $label -eq $receiver
+        $receiver = ''
+        if ($expressionStart -and $token.Groups['variable'].Success) { $receiver = '.' }
+        if ($types.ContainsKey($label)) { $receiver = '::' }
+        $lastEnd = $token.Index + $token.Length
+        $previous = $label
         $null = $script.Append($quote).Append($label).Append($quote).Append(' ')
     }
     if ($expected.Count) { throw 'Unbalanced hook text.' }

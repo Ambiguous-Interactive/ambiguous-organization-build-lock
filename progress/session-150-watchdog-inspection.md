@@ -31,6 +31,16 @@ No installation, service change, deliberate outage or lock repair is in scope.
   preflight diagnostics. Preflight now rejects unexpected matches before
   publication. It suppresses shared retry messages. Only fixed labels
   reach the second job.
+- PR review found that a repository runner could share the approved
+  labels. Both dispatch and preflight now require the same organization
+  group. Tests reject unexpected, inherited and ambiguous groups.
+  Check the exact main ref before checkout and inventory access.
+  A second review reproduced a contradictory inventory count. Require
+  one complete page per list with unique IDs and an exact count.
+- A synthetic PIN matched a timeout value in the first vocabulary.
+  The scanner now hides numeric values and quoted data. The fixtures
+  check collisions with known commands and arguments. Further tests
+  cover a filename in an assignment and a member name in a message.
 - Local fixtures encrypt and recover synthetic evidence. They also check
   refusal of an unapproved key and a pre-existing output file.
 

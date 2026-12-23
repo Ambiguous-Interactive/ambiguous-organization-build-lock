@@ -43,12 +43,81 @@ throw 'The hook ran'
         throw 'The summary lost the watchdog invocation or the exit path.'
     }
     [IO.File]::WriteAllText($hook, @'
+$env:WATCHDOG_PIN = '60000'
+$env:PRIVATE = 120000
+$env:WORD = exit
+Write-Host "Stop" 'exit' 'job-completed' '--timeout' '$LASTEXITCODE' 'Global\DockerRunnerWatchdog.Log'
+Write-Output Wait exit Stop job-completed --timeout
+& 'C:\private\DockerRunnerWatchdog.exe' job-completed --config Wait --timeout 30000
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if ($summary -match 'WATCHDOG_PIN|private|60000|120000|30000|\b0\b|Stop|\bWait\b|Global') {
+        throw 'A data value matched the syntax vocabulary and escaped redaction.'
+    }
+    $expected = @'
+$local1 = '<redacted>'
+$local2 = <redacted>
+$local3 = <redacted>
+Write-Host "<redacted>" '<redacted>' '<redacted>' '<redacted>' '<redacted>' '<redacted>'
+Write-Output <redacted> <redacted> <redacted> <redacted> <redacted>
+& 'DockerRunnerWatchdog.exe' job-completed --config <redacted> --timeout <redacted>
+if ( $LASTEXITCODE -ne <redacted> ) { exit $LASTEXITCODE }
+'@
+    if (($summary -replace '\s+', ' ').Trim() -cne ($expected -replace '\s+', ' ')) {
+        throw 'Keep the invocation, control flow and exit propagation without literal data.'
+    }
+    [IO.File]::WriteAllText($hook, @'
+$env:PASS = "DockerRunnerWatchdog.dll"
+$other = 'C:\private\DockerRunnerWatchdog.exe'
+"DockerRunnerWatchdog.exe"
+Write-Output DockerRunnerWatchdog.exe 'DockerRunnerWatchdog.dll'
+Write-Host -FilePath "DockerRunnerWatchdog.exe"
+Start-Process -ArgumentList 'DockerRunnerWatchdog.exe'
+& $tool job-completed --config 'DockerRunnerWatchdog.dll'
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if ($summary -match 'DockerRunnerWatchdog|private' -or $summary -notmatch 'job-completed --config') {
+        throw 'A binary name outside an invocation escaped redaction.'
+    }
+    [IO.File]::WriteAllText($hook, @'
+Write-Host Private.Stop Private::WaitOne [Stop] $private.ExitCode
+Write-Output [System.Threading.Mutex]::new
+$private .Stop
+$private. ExitCode
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if ($summary -match 'private|Stop|WaitOne|ExitCode|System|Mutex|new' -or $summary -notmatch 'Write-Host') {
+        throw 'A data value looked like a member or type.'
+    }
+    [IO.File]::WriteAllText($hook, @'
+$job = Start-Process -FilePath "C:\private\DockerRunnerWatchdog.exe" -Wait -PassThru
+$lock = [System.Threading.Mutex]::new()
+if ($lock.WaitOne(60000)) { dotnet "DockerRunnerWatchdog.dll" job-completed }
+DockerRunnerWatchdog.exe post-job
+exit $job.ExitCode
+'@)
+    $expected = @'
+$local1 = Start-Process -FilePath "DockerRunnerWatchdog.exe" -Wait -PassThru
+$local2 = [System.Threading.Mutex] :: new ( )
+if ( $local2 . WaitOne ( <redacted> ) ) { dotnet "DockerRunnerWatchdog.dll" job-completed }
+DockerRunnerWatchdog.exe post-job
+exit $local1 . ExitCode
+'@
+    if (((Read-CompletionScript $hook).script -replace '\s+', ' ').Trim() -cne ($expected -replace '\s+', ' ')) {
+        throw 'Keep process and method syntax while hiding timeout and path values.'
+    }
+    [IO.File]::WriteAllText($hook, '0 1 2 3 5 10 15 30 60 90 120 250 500 1000 30000 60000 120000')
+    if ((Read-CompletionScript $hook).script -cne ('<redacted> ' * 17)) {
+        throw 'All literal numbers must remain private.'
+    }
+    [IO.File]::WriteAllText($hook, @'
 'ExIt'; "EXIT"; exit; $secret; $SECRET; $other; "secret"; '$LASTEXITCODE'
 '@)
     if ((Read-CompletionScript $hook).script.Trim() -cne @'
-'exit' ; "exit" ; exit ; $local1 ; $local1 ; $local2 ; "<redacted>" ; '$LASTEXITCODE'
+'<redacted>' ; "<redacted>" ; exit ; $local1 ; $local1 ; $local2 ; "<redacted>" ; '<redacted>'
 '@
-    ) { throw 'Keep quotes, canonical constants and consistent aliases.' }
+    ) { throw 'Keep quote boundaries, unquoted syntax and consistent aliases.' }
 
     # The scan must give the same result when a named module is absent.
     $module = Join-Path $root 'synthetic-out-of-scope.psm1'
@@ -65,7 +134,7 @@ exit 0
     $withModule = Read-CompletionScript $hook
     [IO.File]::Delete($module)
     if ((Read-CompletionScript $hook).script -cne $withModule.script -or
-        $withModule.script -match 'synthetic|scope|psm1' -or $withModule.script -notmatch 'exit 0') {
+        $withModule.script -match 'synthetic|scope|psm1' -or $withModule.script -notmatch 'exit <redacted>') {
         throw 'The scan must ignore module references.'
     }
     Assert-Refusal { Read-CompletionScript (Join-Path $root 'missing.ps1') }
@@ -93,7 +162,7 @@ exit 0
     [IO.File]::WriteAllBytes($hook, [byte[]]@(0xff,0x61))
     Assert-DigestOnly $hook
     [IO.File]::WriteAllText($hook, '<# exit 1 #> exit 0', [Text.Encoding]::Unicode)
-    if ((Read-CompletionScript $hook).script.Trim() -cne 'exit 0') {
+    if ((Read-CompletionScript $hook).script.Trim() -cne 'exit <redacted>') {
         throw 'Ignore comments in a Windows UTF-16 hook.'
     }
     $folder = [IO.Directory]::CreateDirectory((Join-Path $root 'ordinary')).FullName
