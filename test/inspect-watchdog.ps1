@@ -42,6 +42,23 @@ throw 'The hook ran'
         $parsed.script -notmatch 'exit.*LASTEXITCODE') {
         throw 'The summary lost the watchdog invocation or the exit path.'
     }
+    [IO.File]::WriteAllText($hook, @'
+try {
+    $f = [IO.File]::Open($g, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    Remove-Item -LiteralPath (Join-Path $localRoot 'private') -Force -ErrorAction SilentlyContinue
+    [IO.File]::Delete($private)
+} catch [System.IO.IOException] { Start-Sleep -Milliseconds 12345 }
+Write-Output Remove-Item [IO.IOException] [IO.FileAccess]::ReadWrite SilentlyContinue
+Write-Host secret,[IO.FileMode]::OpenOrCreate
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if ($summary -notmatch '\[IO.FileMode\] :: OpenOrCreate , \[IO.FileAccess\] :: ReadWrite , \[IO.FileShare\] :: None' -or
+        $summary -notmatch 'Remove-Item -LiteralPath .* -Force -ErrorAction SilentlyContinue' -or
+        $summary -notmatch 'catch \[System.IO.IOException\]' -or $summary -notmatch '\[IO.File\] :: Delete' -or
+        $summary -match 'private|secret|12345' -or
+        ($summary -split 'Write-Output')[-1] -match 'Remove-Item|SilentlyContinue|IOException|FileAccess|ReadWrite|FileMode|OpenOrCreate') {
+        throw 'Require fixed I/O operations in code positions only.'
+    }
     foreach ($prefix in '.\', '..\', './', '../', '..\..\private\', './private/', 'C:/private/', 'bin/') {
         [IO.File]::WriteAllText($hook, '& ' + $prefix + 'dockerrunnerwatchdog.exe job-completed')
         if ((Read-CompletionScript $hook).script.Trim() -cne '& DockerRunnerWatchdog.exe job-completed') {
@@ -144,6 +161,8 @@ $private. ExitCode
         'Write-Output tag=[System.Threading.Mutex]::new'
         'Write-Output tag=Start-Process -FilePath DockerRunnerWatchdog.exe'
         'Write-Host $tag=Start-Process -Wait'
+        'Write-Output $x = if ($yes) { $a } else { $b }'
+        'Unknown-Cmdlet $item=try { $tmp } catch [IO.IOException] {}'
         'DockerRunnerWatchdog.exe --config=$private.Stop'
         'DockerRunnerWatchdog.exe --tag=[System.Threading.Mutex]::new'
         '& $tool=Start-Process -FilePath DockerRunnerWatchdog.exe'
@@ -218,13 +237,222 @@ exit $local1 . ExitCode
 
     [IO.File]::WriteAllText($hook, 'Write-Output prefix`; exit')
     Assert-DigestOnly $hook
+    foreach ($group in '{ Test-Path $tmp }', '@{}') {
+        [IO.File]::WriteAllText($hook, 'Write-Output ' + $group + ' Start-Process -FilePath "DockerRunnerWatchdog.exe"')
+        $summary = (Read-CompletionScript $hook).script
+        if ($summary -notmatch '^Write-Output' -or $summary -match 'Start-Process|FilePath|DockerRunnerWatchdog') {
+            throw 'A brace in an argument promoted a data value to a command.'
+        }
+    }
+    [IO.File]::WriteAllText($hook, @'
+Write-Output { Test-Path $tmp } catch [IO.IOException]
+Write-Output @{} finally
+Unknown-Cmdlet @{} while
+Set-Content { Test-Path $tmp } elseif
+Write-Host (Test-Path $tmp) {} else
+Write-Output try {} catch [IO.IOException]
+Write-Output if ($tmp) {} else {}
+Set-Content try { $tmp } catch [IO.IOException] {}
+Unknown-Cmdlet { try {} finally {} } catch [IO.IOException]
+'@)
+    $expected = @'
+Write-Output { Test-Path $local1 } <redacted> <redacted>
+Write-Output @{ } <redacted>
+<redacted> @{ } <redacted>
+Set-Content { Test-Path $local1 } <redacted>
+Write-Host ( Test-Path $local1 ) { } <redacted>
+Write-Output <redacted> { } <redacted> <redacted>
+Write-Output <redacted> ( $local1 ) { } <redacted> { }
+Set-Content <redacted> { $local1 } <redacted> <redacted> { }
+<redacted> { try { } finally { } } <redacted> <redacted>
+'@
+    if (((Read-CompletionScript $hook).script -replace '\s+', ' ').Trim() -cne ($expected -replace '\s+', ' ')) {
+        throw 'A script block or hashtable argument exposed a literal control word or exception type.'
+    }
+    [IO.File]::WriteAllText($hook, @'
+try {
+    if ($true) { try {} catch [IO.IOException] {} finally {} }
+    elseif ((Test-Path $tmp)) {} else {}
+} catch [System.IO.IOException] {} catch {} finally {}
+do { Write-Output 'private' } while ($false)
+'@)
+    $expected = @'
+try {
+    if ( $true ) { try { } catch [IO.IOException] { } finally { } }
+    elseif ( ( Test-Path $local1 ) ) { } else { }
+} catch [System.IO.IOException] { } catch { } finally { }
+do { Write-Output '<redacted>' } while ( $false )
+'@
+    if (((Read-CompletionScript $hook).script -replace '\s+', ' ').Trim() -cne ($expected -replace '\s+', ' ')) {
+        throw 'Keep continuations of matched control blocks, including nested typed handlers.'
+    }
+    [IO.File]::WriteAllText($hook, @'
+$x = if ($yes) { $a } else { $b }
+$item = try { $tmp } catch [IO.IOException] {} finally {}
+$quoted = 'if'
+'@)
+    $expected = @'
+$local1 = if ( $local2 ) { $local3 } else { $local4 }
+$local5 = try { $local6 } catch [IO.IOException] { } finally { }
+$local7 = '<redacted>'
+'@
+    if (((Read-CompletionScript $hook).script -replace '\s+', ' ').Trim() -cne ($expected -replace '\s+', ' ')) {
+        throw 'Keep if and try statements on the right of a checked variable assignment.'
+    }
+    foreach ($value in '$true', '$false', '$env:RUNNER_NAME', '$LASTEXITCODE', '$ErrorActionPreference', '$private') {
+        $sample = @'
+Write-Output -ErrorAction:VALUE
+Write-Host -NoNewline:VALUE
+Set-Content -Path:test -Value:VALUE
+Unknown-Cmdlet -EA:VALUE
+Remove-Item -Force:VALUE
+exit $LASTEXITCODE
+'@
+        $expected = @'
+Write-Output <redacted> : <redacted>
+Write-Host <redacted> : <redacted>
+Set-Content -Path : <redacted> <redacted> : <redacted>
+<redacted> <redacted> : <redacted>
+Remove-Item -Force : <redacted>
+exit $LASTEXITCODE
+'@
+        foreach ($gap in '', ' ', "`t", " `t  ") {
+            [IO.File]::WriteAllText($hook, $sample.Replace(':', ':' + $gap).Replace('VALUE', $value))
+            if (((Read-CompletionScript $hook).script -replace '\s+', ' ').Trim() -cne ($expected -replace '\s+', ' ')) {
+                throw 'A colon-bound value disclosed its spelling or variable identity.'
+            }
+        }
+    }
+    [IO.File]::WriteAllText($hook, 'Set-Content -Path: $path -EA: Ignore')
+    if ((Read-CompletionScript $hook).script.Trim() -cne 'Set-Content -Path : <redacted> -EA : <redacted>') {
+        throw 'Horizontal whitespace must keep the same private binding.'
+    }
+    foreach ($group in '($root + "fname")', '@(Write-Output $tmp)', '{ Write-Output $tmp }',
+        '@{}', '$paths[(Write-Output $tmp)]', '(@(Write-Output $tmp)[0])') {
+        [IO.File]::WriteAllText($hook, 'Remove-Item -LiteralPath ' + $group + ' -ErrorAction:Stop -Force:$true')
+        $summary = (Read-CompletionScript $hook).script.Trim()
+        if ($summary -notmatch '^Remove-Item -LiteralPath .* -ErrorAction : <redacted> -Force : <redacted>$') {
+            throw 'A grouped argument lost its enclosing cmdlet parameters.'
+        }
+    }
+    foreach ($group in '(Test-Path $tmp)', '@(Test-Path $tmp)', '{ Test-Path $tmp }', '@{}',
+        '$paths[(Test-Path $tmp)]', '(@(Test-Path $tmp)[0])') {
+        [IO.File]::WriteAllText($hook, 'Write-Output ' + $group + ' -ErrorAction:Stop -Force:$true')
+        $summary = (Read-CompletionScript $hook).script.Trim()
+        if ($summary -notmatch '^Write-Output .* <redacted> : <redacted> <redacted> : <redacted>$') {
+            throw 'An inner cmdlet authorized an outer argument label.'
+        }
+    }
+    [IO.File]::WriteAllText($hook, @'
+Start-Process -ArgumentList (Write-Output $private) -FilePath "DockerRunnerWatchdog.exe" -Wait
+Write-Output (Start-Process -Wait) -FilePath "DockerRunnerWatchdog.exe"
+DockerRunnerWatchdog.exe job-completed --config (Test-Path $private) --wait --timeout 10
+Write-Output (DockerRunnerWatchdog.exe job-completed) --wait --timeout 10
+'@)
+    $expected = @'
+Start-Process -ArgumentList ( Write-Output $local1 ) -FilePath "DockerRunnerWatchdog.exe" -Wait
+Write-Output ( Start-Process -Wait ) <redacted> "<redacted>"
+DockerRunnerWatchdog.exe job-completed --config ( Test-Path $local1 ) --wait --timeout <redacted>
+Write-Output ( DockerRunnerWatchdog.exe job-completed ) <redacted> <redacted> <redacted>
+'@
+    if (((Read-CompletionScript $hook).script -replace '\s+', ' ').Trim() -cne ($expected -replace '\s+', ' ')) {
+        throw 'A group lost or exported its launcher or option context.'
+    }
+    [IO.File]::WriteAllText($hook, @'
+Remove-Item -LiteralPath $private -ErrorAction:Stop
+Set-Content -ea:SilentlyContinue -Path:private -Force:$true
+Start-Sleep -Milliseconds:60000
+Remove-Item -EA:'Ignore'
+Remove-Item -EA:$LASTEXITCODE
+Set-Content $private-EA:Ignore "$private"-ErrorAction:Stop
+Write-Output -EA:Ignore -ErrorAction:Stop
+'@)
+    $expected = @'
+Remove-Item -LiteralPath $local1 -ErrorAction : <redacted>
+Set-Content -EA : <redacted> -Path : <redacted> -Force : <redacted>
+Start-Sleep -Milliseconds : <redacted>
+Remove-Item -EA : '<redacted>'
+Remove-Item -EA : <redacted>
+Set-Content $local1 <redacted> : <redacted> "<redacted>" <redacted> : <redacted>
+Write-Output <redacted> : <redacted> <redacted> : <redacted>
+'@
+    if (((Read-CompletionScript $hook).script -replace '\s+', ' ').Trim() -cne ($expected -replace '\s+', ' ')) {
+        throw 'Keep reviewed colon-bound cmdlet parameters and hide their values.'
+    }
+    [IO.File]::WriteAllText($hook, @'
+$remaining = 4
+while ($remaining-- -gt 0) { Start-Sleep -Milliseconds 50 }
+$tries = 2
+for (; $tries -gt 0; --$tries) { $remaining-- }
+--$remaining
+exit $LASTEXITCODE
+'@)
+    $expected = @'
+$local1 = <redacted>
+while ( $local1-- -gt <redacted> ) { Start-Sleep -Milliseconds <redacted> }
+$local2 = <redacted>
+for ( ; $local2 -gt <redacted> ; --$local2 ) { $local1-- }
+--$local1
+exit $LASTEXITCODE
+'@
+    if (((Read-CompletionScript $hook).script -replace '\s+', ' ').Trim() -cne ($expected -replace '\s+', ' ')) {
+        throw 'Keep attached variable decrements in retry loops without the original names or counts.'
+    }
     foreach ($text in @(
+        'Set-Content -EA:    '
+        'Write-Output -Unknown: # data'
+        'Set-Content -EA: <# data #> Ignore'
+        ('Write-Host -NoNewline:' + "`n" + '$true')
+        ('Remove-Item -Force: `' + "`r`n" + '$false')
+        ('Set-Content -Path:' + [char]11 + '$private')
+        'Set-Content -Path: -EA Ignore'
+        'Set-Content -Path: $private.Stop'
+        'Set-Content -Path: ($private)'
+        'Set-Content -Path: @{"private"=1}'
+        '--'
+        '-- -EA Ignore'
+        ('Set-Content' + "`n" + '-- -EA Ignore')
+        ('Set-Content `' + "`r`n" + '  -- -EA Ignore')
+        ('$private`' + "`n" + '--')
+        ('--`' + "`n" + '$private')
+        '$private --'
+        '-- $private'
+        'Set-Content $private-- -EA Ignore'
+        'Set-Content --$private -EA Ignore'
+        '$private--suffix'
+        '--$private-EA Ignore'
+        '--$private--'
+        '$private--% -EA Ignore'
+        'Set-Content -- -EA:Ignore'
+        'Set-Content -EA:--% -EA Ignore'
+        'Set-Content -EA:$(exit 1)'
+        'Set-Content -EA:"$(exit 1)"'
+        'Set-Content -EA:'
+        'Set-Content -EA::Ignore'
+        'Set-Content -EA:Stop$private'
+        'Set-Content -- -EA Ignore'
+        'Set-Content -- -ErrorAction SilentlyContinue'
+        'Set-Content -- -Wait -PassThru'
+        ('Set-Content -' + [char]96 + [char]10 + '- -EA Ignore')
+        ('Set-Content -' + [char]0x2013 + ' -EA Ignore')
+        ('Set-Content ' + [char]0x2014 + [char]0x2015 + ' -EA Ignore')
         'DockerRunnerWatchdog.exe --% --argument private; exit 1'
         'DockerRunnerWatchdog.exe C:\private\--% --argument private; exit 1'
         'DockerRunnerWatchdog.exe prefix--% --argument private; exit 1'
     )) {
         [IO.File]::WriteAllText($hook, $text)
         Assert-DigestOnly $hook
+    }
+    [IO.File]::WriteAllText($hook, @'
+Set-Content $name-EA Ignore
+Set-Content $name-ErrorAction SilentlyContinue
+Write-Host '--' "--" # -- -EA Ignore
+DockerRunnerWatchdog.exe job-completed --config private --timeout private
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if ($summary -match 'private|Ignore|SilentlyContinue|-EA\b|-ErrorAction' -or
+        $summary -notmatch 'job-completed --config <redacted> --timeout <redacted>') {
+        throw 'Keep quoted and commented markers opaque. Preserve complete long options only.'
     }
     [IO.File]::WriteAllText($hook, @'
 Write-Host "--%" '--%' # --% exit 1
@@ -419,12 +647,12 @@ exit 0
     if ($copy.hook.sha256 -cne $unsupported.sha256 -or $copy.hook.script -cne 'unsupported') {
         throw 'The operator cannot identify a readable hook with unsupported text.'
     }
-    $schedule = @{ items = @(@{ clocks = @(@{ pacific = '01:00'; days = 1 }); events = @('100 2026-12-20T09:00:00Z') }) }
-    $encrypted = Protect-HookReport $public @{ maintenance = $schedule; hook = $parsed }
+    $sample = @{ application = @{ events = @(@{ operation = 'gate'; outcome = 'sharing' }) } }
+    $encrypted = Protect-HookReport $public @{ records = $sample; hook = $parsed }
     $copy = (Unprotect-CmsMessage -To $cert -Content $encrypted) | ConvertFrom-Json
-    if ($copy.maintenance.items[0].clocks[0].pacific -cne '01:00' -or
-        $copy.maintenance.items[0].events[0] -cne '100 2026-12-20T09:00:00Z') {
-        throw 'The operator cannot recover nested schedule details.'
+    if ($copy.records.application.events[0].operation -cne 'gate' -or
+        $copy.records.application.events[0].outcome -cne 'sharing') {
+        throw 'The operator cannot recover nested service details.'
     }
     $expired = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-2), [DateTimeOffset]::UtcNow.AddDays(-1))
     try {
@@ -435,17 +663,6 @@ exit 0
     Save-EncryptedReport $output $ciphertext
     Assert-Refusal { Save-EncryptedReport $output $ciphertext }
     if ([IO.File]::ReadAllText($output) -cne $ciphertext) { throw 'Artifact changed.' }
-    if ((Get-AccountClass 'unrelated-credential') -cne 'custom' -or
-        (Get-AccountClass 'S-1-5-18') -cne 'system') { throw 'Unexpected account data.' }
-    foreach ($account in 'S-1-5-19', 'NT AUTHORITY\LocalService', 'NT AUTHORITY\LOCAL SERVICE') {
-        if ((Get-AccountClass $account) -cne 'local-service') { throw 'Expected the local service account.' }
-    }
-    foreach ($account in 'S-1-5-20', 'NT AUTHORITY\NetworkService', 'NT AUTHORITY\NETWORK SERVICE') {
-        if ((Get-AccountClass $account) -cne 'network-service') { throw 'Expected the network service account.' }
-    }
-    foreach ($account in 'EXAMPLE\LOCAL SERVICE', 'NT AUTHORITY\NETWORK SERVICE BACKUP') {
-        if ((Get-AccountClass $account) -cne 'custom') { throw 'Do not match a custom account by part of its name.' }
-    }
     foreach ($runner in 'DAD-MACHINE', 'ELI-MACHINE') {
         Assert-InspectionHost $runner $runner $runner
         Assert-InspectionHost 'Windows-pool' $runner $runner

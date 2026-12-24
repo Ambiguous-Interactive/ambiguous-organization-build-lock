@@ -1,11 +1,9 @@
-# Keep only typed schedule data and exact task event times. A task's
-# arguments, path, author and event messages can contain private data.
-function Get-IncidentWindows([switch]$History) {
+function Get-IncidentWindows {
     # Check the most recent Sunday first. Convert both limits separately
     # because Pacific time repeats the 01:00 hour on November 1.
     $zone = [TimeZoneInfo]::FindSystemTimeZoneById('Pacific Standard Time')
     $dates = foreach ($week in 0..7) { [datetime]::new(2026, 12, 20).AddDays(-7 * $week) }
-    if ($History) { $dates += [datetime]::new(2026, 11, 28), [datetime]::new(2026, 12, 17) }
+    $dates += [datetime]::new(2026, 11, 28), [datetime]::new(2026, 12, 17)
     foreach ($day in $dates) {
         # Include 00:45 through 02:15 on Sundays. The other two
         # affected mornings need events from 01:45 through 02:30.
@@ -17,226 +15,119 @@ function Get-IncidentWindows([switch]$History) {
     }
 }
 
-function Convert-ScheduleBoundary([string]$Boundary) {
-    $time = [DateTimeOffset]::MinValue
-    if ($Boundary -cnotmatch '\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?(?:Z|[+-]\d\d:\d\d)?\z' -or
-        ![DateTimeOffset]::TryParse($Boundary, [Globalization.CultureInfo]::InvariantCulture,
-            [Globalization.DateTimeStyles]::AssumeLocal, [ref]$time)) { throw 'Invalid schedule boundary.' }
-    return $time
+function Test-IncidentTime([datetime]$Utc, [array]$Windows) {
+    foreach ($range in $Windows) {
+        if ($Utc -ge $range.start.UtcDateTime -and $Utc -lt $range.end.UtcDateTime) { return $true }
+    }
+    return $false
 }
 
-function Convert-ScheduleDuration([string]$Value) {
-    if ($Value -cnotmatch '\AP(?:[0-9]{1,8}D)?(?:T[0-9HMS]{1,24})?\z') { throw 'Unsupported duration.' }
-    return [Xml.XmlConvert]::ToTimeSpan($Value)
+# Open only the channels in the structured query. The PowerShell cmdlet
+# enumerates providers and formats descriptions before returning records.
+function Open-WatchdogEventReader([string]$Query) {
+    $filter = [System.Diagnostics.Eventing.Reader.EventLogQuery]::new(
+        [NullString]::Value, [System.Diagnostics.Eventing.Reader.PathType]::LogName, $Query)
+    $filter.TolerateQueryErrors = $false
+    $filter.ReverseDirection = $true
+    return [System.Diagnostics.Eventing.Reader.EventLogReader]::new($filter)
 }
 
-function Get-ScheduleClock($Trigger, $Windows = (Get-IncidentWindows)) {
-    $days = 0
-    $class = $Trigger.PSObject.Properties['CimClass']?.Value?.CimClassName ?? $Trigger.CimSystemProperties.ClassName
-    $kind = switch ([string]$class) {
-        'MSFT_TaskWeeklyTrigger' { $days = [int]$Trigger.DaysOfWeek; 'weekly' }
-        'MSFT_TaskDailyTrigger' { $days = 127; 'daily' }
-        'MSFT_TaskTimeTrigger' { 'time' }
-        default { throw 'Unsupported trigger.' }
-    }
-    if ($Trigger.Enabled -isnot [bool] -or ($kind -ne 'time' -and ($days -lt 1 -or $days -gt 127))) {
-        throw 'Invalid schedule.'
-    }
-    $start = Convert-ScheduleBoundary $Trigger.StartBoundary
-    $local = $Trigger.StartBoundary -cnotmatch '(Z|[+-]\d\d:\d\d)\z'
-    $sample = [datetime]::new(2026, 12, 20).Add($start.TimeOfDay)
-    $offset = if ($local) { [TimeZoneInfo]::Local.GetUtcOffset($sample) } else { $start.Offset }
-    $instant = if ($kind -eq 'time') { $start } else { [datetimeoffset]::new($sample, $offset) }
-    $pacific = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId($instant, 'Pacific Standard Time')
-    $clock = @{
-        enabled = $Trigger.Enabled
-        pattern = $kind
-        days = $days
-        pacific = $pacific.ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)
-        inWindow = $false
-    }
-    if (!$Trigger.Enabled) { return $clock }
-
-    $endText = $Trigger.PSObject.Properties['EndBoundary']?.Value
-    $end = if ($endText) { Convert-ScheduleBoundary $endText } else { [datetimeoffset]::MaxValue }
-    if (($Trigger.PSObject.Properties['WeeksInterval']?.Value ?? 1) -ne 1 -or
-        ($Trigger.PSObject.Properties['DaysInterval']?.Value ?? 1) -ne 1 -or
-        $Trigger.PSObject.Properties['RandomDelay']?.Value -notin $null, '', 'PT0S') {
-        throw 'Unsupported calendar interval or delay.'
-    }
-    $repeat = [pscustomobject]$Trigger.PSObject.Properties['Repetition']?.Value
-    $durationText = if ($repeat) { $repeat.PSObject.Properties['Duration']?.Value }
-    $interval = [timespan]::Zero
-    $duration = [timespan]::Zero
-    if ($repeat -and ($repeat.Interval -or $durationText)) {
-        $interval = Convert-ScheduleDuration $repeat.Interval
-        $duration = if ($durationText) { Convert-ScheduleDuration $durationText } else { [timespan]::MaxValue }
-        if ($interval.TotalMinutes -lt 1 -or $interval.TotalDays -gt 31 -or
-            ($kind -ne 'time' -and $duration.TotalDays -gt 1)) { throw 'Unsupported repetition.' }
-    }
-
-    foreach ($window in $Windows) {
-        if ($start -ge $window.end -or $end -le $window.start) { continue }
-        # A calendar repeat can start the previous day. The window can
-        # also cross midnight in the configured time zone.
-        $bases = if ($kind -eq 'time') { $start } else {
-            $date = if ($local) { $window.start.LocalDateTime.Date } else { $window.start.ToOffset($start.Offset).Date }
-            foreach ($shift in -1..1) {
-                $sample = $date.AddDays($shift).Add($start.TimeOfDay)
-                if (!($days -band (1 -shl [int]$sample.DayOfWeek))) { continue }
-                if ($local) { [datetimeoffset]$sample } else { [datetimeoffset]::new($sample, $start.Offset) }
-            }
-        }
-        foreach ($base in $bases) {
-            if ($base -lt $start) { continue }
-            $run = $base
-            if ($run -lt $window.start) {
-                if (!$interval.Ticks) { continue }
-                # Jump directly to the first possible repetition in the window.
-                $elapsed = ($window.start - $base).Ticks
-                $wait = ($interval.Ticks - ($elapsed % $interval.Ticks)) % $interval.Ticks
-                $run = $window.start.AddTicks($wait)
-            }
-            if ($run -ge $window.end -or $run -ge $end -or ($run - $base) -gt $duration) { continue }
-            $pacific = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId($run, 'Pacific Standard Time')
-            $clock.pacific = $pacific.ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)
-            $clock.inWindow = $true
-            return $clock
-        }
-    }
-    return $clock
+function New-WatchdogTaskSelector {
+    return [System.Diagnostics.Eventing.Reader.EventLogPropertySelector]::new(
+        [string[]]@("Event/EventData/Data[@Name='TaskName']"))
 }
 
-function Get-MaintenanceAction($Task) {
-    $actions = @($Task.Actions)
-    if ($actions.Count -ne 1 -or !$actions[0].PSObject.Properties['Execute']) { return 'other' }
-    switch -Regex ([string]$actions[0].Execute) {
-        '(?:\A|[\\/])DockerRunnerWatchdog(?:\.exe)?"?\z' { return 'watchdog' }
-        '(?:\A|[\\/])(?:pwsh|powershell)(?:\.exe)?"?\z' { return 'powershell' }
-        '(?:\A|[\\/])docker(?:\.exe)?"?\z' { return 'docker' }
-        default { return 'other' }
-    }
-}
-
-function Get-WatchdogTaskTimes($Task, [string]$FullName, [string]$Match, [array]$Clocks) {
-    $bytes = [Text.Encoding]::UTF8.GetBytes($FullName)
-    $item = @{
-        id = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-        match = $Match
-        action = Get-MaintenanceAction $Task
-        active = $Task.State -in 'Ready', 'Queued', 'Running'
-        principal = if ($Task.Principal -and $Task.Principal.PSObject.Properties['UserId']) {
-            Get-AccountClass $Task.Principal.UserId
-        } else { 'unavailable' }
-        clocks = $Clocks
-        result = 'unknown'
-        lastUtc = $null
-        nextUtc = $null
-        events = @()
-        history = 'unavailable'
-    }
+# Use only fixed providers, names, event IDs and UTC instants.
+# Keep each selector short and verify the same conditions locally.
+function Get-ServiceHistory([ValidateSet('Application', 'System', 'Task', IgnoreCase = $false)][string]$Channel, [array]$Windows) {
+    $result = @{ status = 'unavailable'; events = [Collections.Generic.List[object]]::new() }
+    $task = $Channel -eq 'Task'
+    if ($task -and !'DAD-MACHINE'.Equals($env:RUNNER_NAME)) { return $result }
+    $control = $Channel -eq 'System'
+    $selector = $null
     try {
-        $info = Get-ScheduledTaskInfo -InputObject $Task -ErrorAction Stop
-        if ($info.LastRunTime -is [datetime] -and $info.LastRunTime.Year -gt 2000) {
-            $item.lastUtc = $info.LastRunTime.ToUniversalTime().ToString('o')
-            $item.result = if ($info.LastTaskResult -eq 0) { 'success' } else { 'nonzero' }
+        $log = $Channel
+        $provider = 'DockerRunnerWatchdog'
+        $data = ''
+        if ($task) {
+            $provider = 'Microsoft-Windows-TaskScheduler'
+            $log = 'Microsoft-Windows-TaskScheduler/Operational'
+            $taskName = '\DockerRunnerWatchdog\UnityPlatformModules'
+            $ids = 100, 102
+            $data = " and EventData[Data[@Name='TaskName']='$taskName']"
+        } elseif ($control) {
+            $provider = 'Service Control Manager'
+            $services = 'DockerRunnerWatchdog', 'Docker Runner Watchdog'
+            $ids = 7000, 7023, 7031, 7034, 7036
+            $data = " and EventData[Data[@Name='param1']='$($services[0])' or Data[@Name='param1']='$($services[1])']"
         }
-        if ($info.NextRunTime -is [datetime] -and $info.NextRunTime.Year -gt 2000) {
-            $item.nextUtc = $info.NextRunTime.ToUniversalTime().ToString('o')
+        $system = "Provider[@Name='$provider']"
+        if ($control -or $task) { $system += ' and (EventID=' + ($ids -join ' or EventID=') + ')' }
+        $selectors = foreach ($window in $Windows) {
+            $start = $window.start.UtcDateTime.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+            $end = $window.end.UtcDateTime.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+            $time = "TimeCreated[@SystemTime &gt;= '$start' and @SystemTime &lt; '$end']"
+            "<Select Path='$log'>*[System[$system and $time]$data]</Select>"
         }
-    } catch { }
-    # Never interpolate a task path into a query. Reject wildcard and
-    # expression characters even for the named data field.
-    if ($FullName -cnotmatch '\A\\[a-zA-Z0-9 ._\\-]{1,240}\z') { return $item }
-    try {
-        # Get-WinEvent parses the text of each bound in local time.
-        # Keep the UTC suffix and query through the next whole minute.
-        # Exclude that endpoint below, after the millisecond query.
-        $windows = Get-IncidentWindows -History
-        $provider = 'Microsoft-Windows-TaskScheduler'
-        $ids = @(100, 102)
-        [hashtable[]]$filters = foreach ($window in $windows) {
-            @{
-                ProviderName = $provider
-                LogName = 'Microsoft-Windows-TaskScheduler/Operational'
-                TaskName = $FullName
-                Id = $ids
-                StartTime = $window.start.UtcDateTime.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
-                EndTime = $window.end.UtcDateTime.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
-            }
-        }
-        $rows = @(Get-WinEvent -FilterHashtable $filters -MaxEvents 129 -ErrorAction Stop)
-        $times = @()
-        foreach ($event in $rows) {
-            if ($event.ProviderName -cne $provider -or $event.Id -notin $ids -or
-                $event.TimeCreated -isnot [datetime] -or $event.Properties[0].Value -cne $FullName) { continue }
-            $instant = $event.TimeCreated.ToUniversalTime()
-            if (!$windows.Where({
-                $instant -ge $_.start.UtcDateTime -and $instant -lt $_.end.UtcDateTime
-            }, 'First').Count) { continue }
-            $times += "$([int]$event.Id) $($instant.ToString('o'))"
-        }
-        $item.events = $times
-        $item.history = if ($rows.Count -ge 129) { 'partial' } else { 'observed' }
-    } catch { }
-    return $item
-}
-
-function Read-MaintenanceInventory {
-    $report = @{ status = 'unavailable'; items = @() }
-    try {
-        $tasks = @(Get-ScheduledTask -ErrorAction Stop | Select-Object -First 1001)
-    } catch { return $report }
-    $report.status = if ($tasks.Count -gt 1000) { 'partial' } else { 'observed' }
-    # Prefer explicit references to time matches. Bound all detail
-    # queries together and discard the sentinel row.
-    $priority = 'watchdog', 'runner-maintenance', 'schedule'
-    $candidates = @{ watchdog = @(); 'runner-maintenance' = @(); schedule = @() }
-    $windows = Get-IncidentWindows
-    foreach ($task in ($tasks | Select-Object -First 1000)) {
+        $query = "<QueryList><Query Id='0' Path='$log'>$($selectors -join '')</Query></QueryList>"
+        $reader = Open-WatchdogEventReader $query 2>$null 3>$null 4>$null 5>$null 6>$null
         try {
-            $name = [string]$task.TaskPath + [string]$task.TaskName
-            $watchdog = $name -match 'DockerRunnerWatchdog'
-            $runnerMaintenance = $name -match '(docker|runner)' -and $name -match '(maintenance|cleanup|prune|restart)'
-            foreach ($action in $task.Actions) {
-                if ($action.PSObject.Properties['Execute'] -and $action.Execute -match 'DockerRunnerWatchdog') { $watchdog = $true }
-                if ($action.PSObject.Properties['Arguments'] -and $action.Arguments -match 'DockerRunnerWatchdog') { $watchdog = $true }
-            }
-            if (!$watchdog -and !$runnerMaintenance -and
-                $name.StartsWith('\Microsoft\', [StringComparison]::OrdinalIgnoreCase)) { continue }
-            if (!$watchdog -and ($task.State -eq 'Disabled' -or
-                ($task.PSObject.Properties['Settings'] -and $task.Settings.Enabled -eq $false))) { continue }
-            $clocks = @()
-            foreach ($trigger in $task.Triggers) {
-                if (!$trigger) { continue }
+            if ($task) { $selector = New-WatchdogTaskSelector }
+            # Prevent native prefetch beyond the sentinel. Never send an
+            # event object down the pipeline or request formatted text.
+            $reader.BatchSize = 1
+            for ($i = 0; $i -lt 513; $i++) {
+                $event = $reader.ReadEvent()
+                if ($null -eq $event) { break }
                 try {
-                    $clocks += Get-ScheduleClock $trigger $windows
-                } catch { $report.status = 'partial' }
+                    if ($i -eq 512) { $result.status = 'partial'; break }
+                    if (!$i -and !$task) { $result.status = 'observed' }
+                    if (!$event.LogName.Equals($log) -or !$event.ProviderName.Equals($provider)) { continue }
+                    if ($event.TimeCreated -isnot [datetime]) { throw 'Missing event time.' }
+                    $utc = $event.TimeCreated.ToUniversalTime()
+                    if (!(Test-IncidentTime $utc $Windows)) { continue }
+                    if (($control -or $task) -and !$ids.Contains($event.Id)) { continue }
+                    if ($task) {
+                        # Never request the other task fields.
+                        $names = $event.GetPropertyValues($selector)
+                        if ($names.Count -ne 1 -or $names[0] -isnot [string]) { throw 'Missing task name.' }
+                        if (!$taskName.Equals($names[0])) { continue }
+                        $outcome = if ($event.Id -eq 100) { 'started' } else { 'finished' }
+                        $result.events.Add(@{ utc = $utc.ToString('o'); operation = 'maintenance'; outcome = $outcome })
+                        if ($result.status -eq 'unavailable') { $result.status = 'observed' }
+                        continue
+                    }
+                    $fields = $event.Properties
+                    if ($control) {
+                        if (!$fields.Count -or $fields[0].Value -isnot [string]) { throw 'Missing service.' }
+                        if (!$services.Contains($fields[0].Value)) { continue }
+                        $state = if ($event.Id -ne 7036) { 'failed' }
+                            elseif ($fields.Count -lt 2 -or $fields[1].Value -isnot [string]) { throw 'Missing state.' }
+                            elseif ($fields[1].Value.Equals('running')) { 'running' }
+                            elseif ($fields[1].Value.Equals('stopped')) { 'stopped' }
+                            else { 'unknown' }
+                        $result.events.Add(@{ utc = $utc.ToString('o'); operation = 'service'; outcome = $state })
+                    } else {
+                        # Keep only a contiguous prefix. Skipping a field
+                        # could combine unrelated mentions into one label.
+                        if ($fields.Count -gt 8) { $result.status = 'partial' }
+                        $text = for ($j = 0; $j -lt [Math]::Min(8, $fields.Count); $j++) {
+                            $value = $fields[$j].Value
+                            if ($value -isnot [string] -or $value.Length -gt 8192) {
+                                $result.status = 'partial'
+                                break
+                            }
+                            $value
+                        }
+                        $row = New-WatchdogObservation $utc ($text -join ' | ')
+                        if ($row) { $result.events.Add($row) } else { $result.status = 'partial' }
+                    }
+                } catch { $result.status = 'partial' }
+                finally { $event.Dispose() }
             }
-            $match = if ($watchdog) { 'watchdog' } elseif ($runnerMaintenance) { 'runner-maintenance' }
-                elseif ($clocks.Where({ $_.inWindow }).Count -gt 0) { 'schedule' } else { continue }
-            if ($candidates[$match].Count -ge 12) { $report.status = 'partial'; continue }
-            $candidates[$match] += @{ Task = $task; FullName = $name; Match = $match; Clocks = $clocks }
-        } catch { $report.status = 'partial' }
-    }
-    $queries = 0
-    foreach ($match in $priority) {
-        foreach ($candidate in $candidates[$match]) {
-            if ($queries -ge 12) { $report.status = 'partial'; return $report }
-            $queries++
-            try {
-                $report.items += Get-WatchdogTaskTimes @candidate
-            } catch { $report.status = 'partial' }
-        }
-    }
-    return $report
-}
-
-function Get-MaintenanceReport {
-    # A native module warning or lookup error can include the task name.
-    try {
-        $result = Read-MaintenanceInventory 2>$null 3>$null 4>$null 5>$null 6>$null
-        if ($result -is [hashtable]) { return $result }
-    } catch { }
-    return @{ status = 'unavailable'; items = @() }
+        } finally { $reader.Dispose() }
+    } catch {
+        if ($result.status -eq 'observed') { $result.status = 'partial' }
+    } finally { if ($null -ne $selector) { $selector.Dispose() } }
+    return $result
 }

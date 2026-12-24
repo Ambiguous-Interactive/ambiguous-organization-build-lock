@@ -9,9 +9,10 @@ Open work only. Maintenance rules: [task-driven development](.llm/skills/task-dr
 - Enrollment drift (#113): address the reported DxAudio, DxMessaging, and
   DxTerminal workflow findings one consumer at a time. Eight expired
   unity-builder and unity-helpers exceptions await an owner re-review.
-- Runner completion diagnostics (#425): verify eligible Windows runners
-  under the registration freeze. Compare both approved hosts. Remove
-  the temporary workflow after use. Test the fix in a consumer job.
+- Runner completion diagnostics (#425): compare job failures with service
+  timing on both approved hosts and maintenance task events on DAD.
+  Remove the temporary inspection after use. Obtain the administrator's
+  fix and test it in a consumer job.
 - Seat attribution (#83, unity-helpers#1458): compare the next revocation
   with prior runner cleanup and the new job's own return and activation.
   Obtain Unity service evidence before changing license policy.
