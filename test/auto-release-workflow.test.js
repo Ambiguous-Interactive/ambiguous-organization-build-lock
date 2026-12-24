@@ -82,9 +82,10 @@ test("release authorization stays a reviewed human merge decision", () => {
   assert.match(script, /GH_TOKEN: process\.env\.RELEASE_AUTHORIZATION/);
   assert.match(script, /\$\{RELEASE_AUTHORIZATION:\?RELEASE_AUTHORIZATION is required\}/);
   assert.doesNotMatch(script, /git push (?:--force |origin --delete )/);
+  assert.equal(script.match(/\bgit push\b/g)?.length, 1);
   assert.ok(script.includes('--force-with-lease="${branch_ref}:" origin "${offer_sha}:${branch_ref}"'));
-  assert.ok(script.includes('--force-with-lease="${branch_ref}:${offer_sha}" origin ":${branch_ref}"'));
-  assert.match(script, /Could not open the authorization pull request/);
+  assert.doesNotMatch(script, /--delete|origin ":\$\{branch_ref\}"|--method DELETE/);
+  assert.match(script, /refused the authorization draft/);
   assert.match(script, /git checkout -B "\$\{branch\}" "\$\{main_sha\}"/);
   assert.match(script, /before any file mutation/);
   assert.match(script, /git commit -m "chore: authorize v\$\{RELEASE_VERSION\} adoption"/);

@@ -58,8 +58,8 @@ Authorization still requires a protected merge.
   a full checkout to establish the latest tag.
 - A local retry replaced three branches that held other work. A failed
   PR request also removed a change pushed during creation. No live
-  collision was found. Require an absent ref for creation and the exact
-  pushed commit for cleanup. Check the remote before PR creation and
+  collision was found. Require an absent ref for creation.
+  Check the remote before PR creation and
   again before requesting CI. Reuse a matching orphan without editing
   or deleting it. Compare the raw commit except for the two timestamps.
   The local tests use a bare remote. A branch can still move after
@@ -93,8 +93,8 @@ Authorization still requires a protected merge.
   marks the verified draft ready. Merging remains the approval.
 - A lost receipt and an empty listing removed an accepted draft's branch.
   Use one writer request. Check the HTTP result and PR identity privately.
-  Limit session 078 cleanup to verified 401 or 403 refusals. Recheck
-  the listing and the exact branch lease. Keep uncertain offers.
+  An intermediate fix limited cleanup to verified 401 or 403 refusals.
+  It checked for an empty PR list and the exact branch commit.
 - In local tests a moved tag and a deleted tag still started CI.
   Malformed or foreign history also changed the decision. Check both
   tag objects again. Require one matching writer and PR identity for
@@ -112,12 +112,23 @@ Authorization still requires a protected merge.
   Compare every stable tag object with the full checkout. All 19 focused
   cases then passed, including empty and failed reads. Changes to `v1`
   and prereleases still passed the offer checks.
-- Review also simulated a manual PR on the same commit during an
-  explicit refusal. A stale empty list let cleanup delete its branch.
-  Keep the #244 cleanup contract for the single writer. The exact lease
-  protects changed commits. No list check can make PR discovery and
-  branch deletion atomic. Operators must leave the branch unchanged and
-  must not open another PR from it until the job finishes.
+- Review of #455 supersedes the #244 cleanup rule in
+  [session 078](session-078-release-train-repair.md). That rule removed
+  unused branches after creation failed. A new draft can use the same
+  commit between the last PR check and deletion. The lease cannot detect
+  this. Tests recorded deletion attempts after 401 and 403 with stale
+  empty listings. Remove all automatic branch deletion.
+- Before intervention, check the logged branch and full commit, the
+  owner and any draft or prior decision. Retry only a matching offer.
+  A separate local receive hook recorded one branch creation per case
+  across failure and retry for 401, 403, 422 and 500. No deletion occurred.
+  Each retry reused the commit and obtained a simulated draft and CI
+  request. The failure logs omitted raw responses.
+- Stable tags on a tree or an annotated blob passed the old check.
+  Reject non-commit tags before filtering approvals. A duplicate Darwin
+  field and a rounded schema version also changed unrelated policy data.
+  Check for a lossless rewrite. Compact and formatted policy, custom
+  whitespace and an annotated commit all passed the local controls.
 - Keep the existing operations guidance. Its requirement to synchronize
   live facts already covers this case. Keep the release-specific history
   rule in the runbook and regression tests.

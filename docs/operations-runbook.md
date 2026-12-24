@@ -181,22 +181,27 @@ if the request failed. Keep a stale offer in draft. Update the same
 draft if needed and repeat the checks. Closing without merge declines
 the release and stops automatic offers.
 
-A lost response can hide an accepted PR. Check for the draft before
-retrying. If no PR exists and `main` has not changed, retry from `main`.
-The retry checks the tree, parent, identities and message. Only commit
-times can differ. Never overwrite a different branch. Only a confirmed
-HTTP 401 or 403 refusal permits automatic cleanup. The workflow must
-also confirm an empty PR listing and the exact branch it just created.
+The workflow never deletes an authorization branch. A lost response can
+hide an accepted draft. Even after a refusal, another draft can use the
+same commit before it appears in a listing.
 
-While `Auto release` runs, do not change its `release-authorization/`
-branch or open another PR from it. Wait for the job to finish before
-manual recovery. Checking for PRs and deleting a branch are separate
-operations. A new PR can use the same commit before it appears in the list.
+Wait for `Auto release` to finish. Before any manual intervention, check
+the exact `release-authorization/` branch, its owner and the full commit
+in the failure log. Check for a draft, a ready PR or a prior decline.
+If the owner or commit differs, stop and contact the branch owner.
+Never overwrite a different offer.
+
+For a refusal, check writer access. If no PR exists and `main` has not
+changed, retry from `main`. The retry can reuse the same branch. It checks
+the tree, parent, identities and message. Only commit times can differ.
+For an existing draft, use the review steps above.
 
 Check the previous record against
 the highest stable version tag on an approved lock commit. That commit
 must also have standard return approval. The list order does not establish
-the version. Untagged exceptions do not select a release.
+the version. Untagged exceptions do not select a release. Each stable
+tag must identify a commit. Check the policy for duplicate fields or
+numbers that change during JSON conversion before you retry a failed check.
 
 Check which tag consumers would select after approval. A second, higher
 tag on the same commit would change the result. Reject numeric versions

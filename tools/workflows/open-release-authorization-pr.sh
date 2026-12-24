@@ -66,7 +66,15 @@ function readMainFile(file) {
   }
   return bytes;
 }
-const policy = JSON.parse(readMainFile(policyPath).toString("utf8"));
+const policyText = readMainFile(policyPath).toString("utf8");
+const policy = JSON.parse(policyText);
+// Ignore JSON spacing and equivalent string escapes. Keep every field
+// and number so duplicate keys and rounded values cannot disappear.
+const compact = policyText.replace(/"(?:[^"\\]|\\.)*"|[ \t\r\n]+/g,
+  part => part.startsWith('"') ? JSON.stringify(JSON.parse(part)) : "");
+if (compact !== JSON.stringify(policy)) {
+  throw new Error(policyPath + " must allow a lossless JSON rewrite.");
+}
 const keys = ["approvedLockShas", "approvedReturnShas"];
 for (const key of keys) {
   if (!Array.isArray(policy[key]) ||
@@ -78,16 +86,20 @@ for (const key of keys) {
 // The full checkout includes all tags. A policy can include untagged
 // commits and older lock-only entries. Ignore the order of its arrays.
 const tags = execFileSync("git", [
-  "tag", "--list", "--sort=-version:refname", "--format=%(refname:strip=2) %(objectname) %(*objectname)", "v*"
+  "tag", "--list", "--sort=-version:refname",
+  "--format=%(refname:strip=2) %(objectname) %(*objectname) %(objecttype) %(*objecttype)", "v*"
 ], { encoding: "utf8" });
 const approved = new Set(policy.approvedLockShas);
 let latest;
 let proposed;
 for (const line of tags.split("\n")) {
-  const [name, object, peeled] = line.split(" ");
+  const [name, object, peeled, type, peeledType] = line.split(" ");
+  if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(name)) continue;
+  if ((peeledType || type) !== "commit") {
+    throw new Error("Every stable release tag must identify a commit.");
+  }
   const sha = peeled || object;
   if (!approved.has(sha) && sha !== releaseSha) continue;
-  if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(name)) continue;
   // Git and the consumer version sort can disagree on leading zeros.
   // Check every relevant tag, including those below the first match.
   if (/[v.]0[0-9]/.test(name)) {
@@ -370,11 +382,19 @@ release_record "${previous_sha}"
 
 git add "${policy_path}" "${facts_path}"
 git commit -m "chore: authorize v${RELEASE_VERSION} adoption"
+
+offer_failure() {
+  echo "::error::$1" >&2
+  echo "Check ${branch_ref} against the expected commit ${offer_sha}." >&2
+  echo "Confirm the branch owner and check for a draft before manual recovery." >&2
+  echo "If no PR exists and the offer still matches, retry Auto release from current main." >&2
+  exit 1
+}
+
 # A previous run can stop between the push and PR creation. Reuse only
 # the same offer on the same base. Never replace a branch during recovery.
 offer_sha="$(git rev-parse --verify HEAD)"
 release_record "${previous_sha}" "${offer_sha}"
-created_here=false
 existing="$(git ls-remote --refs origin "${branch_ref}")"
 if [[ -n "${existing}" ]]; then
   git fetch --no-prune --no-tags origin "${branch_ref}"
@@ -403,12 +423,11 @@ if (comparable(process.argv[2]) !== comparable(process.argv[3])) {
 EOF
   offer_sha="${retry_sha}"
 else
-  # The empty lease requires an absent ref. An identical commit that is
-  # already up to date does not give this attempt permission to delete it.
+  # The empty lease requires an absent ref. Never delete the branch.
+  # Another draft can start using this commit after any PR lookup.
   verify_release_refs
-  pushed="$(git push --porcelain --no-follow-tags --force-with-lease="${branch_ref}:" origin "${offer_sha}:${branch_ref}")"
-  if grep -Fq $'*\t'"${offer_sha}:${branch_ref}"$'\t' <<<"${pushed}"; then
-    created_here=true
+  if ! git push --no-follow-tags --force-with-lease="${branch_ref}:" origin "${offer_sha}:${branch_ref}" >/dev/null 2>&1; then
+    offer_failure "Cannot confirm the authorization branch push."
   fi
 fi
 
@@ -436,24 +455,15 @@ EOF
 
 # Only a reviewer marks the draft ready. A lost response can hide an
 # accepted PR, even if the next listing still shows no PR.
-verify_offer_head
+(verify_offer_head) || offer_failure "Cannot verify the offer before draft creation."
 if ! receipt="$(authorization_pr create)"; then
-  echo "::error::Cannot verify the authorization draft. Keep the branch and check the PR before retrying." >&2
-  exit 1
+  offer_failure "Cannot verify the authorization draft. Keep the branch for review."
 fi
 if [[ "${receipt}" == refused ]]; then
-  if [[ "${created_here}" == true ]] && remaining="$(authorization_pr list)" && [[ "${remaining}" == none ]]; then
-    if ! git push --no-follow-tags --force-with-lease="${branch_ref}:${offer_sha}" origin ":${branch_ref}" >/dev/null 2>&1; then
-      echo "::warning::Could not delete the unreviewed branch ${branch}." >&2
-    fi
-  else
-    echo "::warning::Cannot confirm an unused new branch. Keeping ${branch}." >&2
-  fi
-  echo "::error::Could not open the authorization pull request. Check writer access." >&2
-  exit 1
+  offer_failure "GitHub refused the authorization draft. Check writer access. Keep the branch for review."
 fi
 
-echo "Authorization draft for review: ${receipt}"
-verify_offer_head
+echo "Authorization draft: ${receipt}"
+(verify_offer_head) || offer_failure "Cannot verify the offer after draft creation."
 gh workflow run "Build lock CI" --ref "${branch}" \
   || echo "::warning::Build lock CI dispatch failed; run it on ${branch} before merge."

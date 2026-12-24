@@ -342,6 +342,39 @@ test("the tag inventory includes aliases created on the remote after checkout", 
   assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
 });
 
+for (const authorized of [false, true]) {
+  for (const kind of ["tree", "annotated blob"]) {
+    test(`a stable tag blocks authorization for object type ${kind} (already approved: ${authorized})`, (t) => {
+      const h = releaseAuthorizationHarness(t, {
+        publishedReleases: defaultPublishedReleases(),
+        authorizedTags: authorized ? ["v1.14.0", "v1.15.0"] : ["v1.14.0"]
+      });
+      if (kind === "tree") gitRun(h.remotePath, "tag", "v1.19.2", "HEAD^{tree}");
+      else gitRun(h.remotePath, "-c", "user.name=seed", "-c", "user.email=seed@example.com",
+        "tag", "-a", "v1.19.2", "-m", "wrong object", "HEAD:unity-enrollment-policy.json");
+
+      const result = h.run();
+      assert.notEqual(result.status, 0, result.stdout);
+      assert.match(result.stderr, /stable release tag.*commit/i);
+      assert.doesNotMatch(result.stdout, /already authorized/);
+      assert.doesNotMatch(fs.readFileSync(h.events, "utf8"), /--method POST|gh workflow run/);
+      assert.equal(authorizationBranchOnRemote(h, h.pull.head.ref), "");
+    });
+  }
+}
+
+test("an annotated stable tag on a commit can still open a draft", (t) => {
+  const h = releaseAuthorizationHarness(t, {
+    publishedReleases: defaultPublishedReleases(), authorizedTags: ["v1.14.0"]
+  });
+  gitRun(h.remotePath, "-c", "user.name=seed", "-c", "user.email=seed@example.com",
+    "tag", "-fa", "v1.15.0", "-m", "release", h.shasByTag.get("v1.15.0"));
+  const result = h.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(h.created)).draft, true);
+  assert.match(fs.readFileSync(h.events, "utf8"), /gh workflow run/);
+});
+
 test("discovered versions must obey the same stable format as explicit versions", (t) => {
   const harness = releaseAuthorizationHarness(t, {
     publishedReleases: [{ tag_name: "v1.015.0", draft: false, prerelease: false }],
@@ -413,6 +446,42 @@ test("release authorization fails closed when the newest release tag cannot be e
   assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
 });
 
+
+for (const format of ["duplicate field", "rounded number", "compact", "formatted", "custom whitespace"]) {
+  test("release authorization checks a lossless policy round trip: " + format, (t) => {
+    const h = releaseAuthorizationHarness(t, {
+      publishedReleases: defaultPublishedReleases(), authorizedTags: ["v1.14.0"]
+    });
+    const file = "unity-enrollment-policy.json";
+    const policy = JSON.parse(fs.readFileSync(path.join(h.work, file)));
+    policy.note = 'two  spaces and "quoted" text';
+    const pretty = JSON.stringify(policy, null, 2) + "\n";
+    const text = {
+      "duplicate field": pretty.replace("{", `{"approvedDarwinReturnShas":["${"a".repeat(40)}"],`),
+      "rounded number": pretty.replace('"schemaVersion": 1', '"schemaVersion": 1.000000000000000001'),
+      compact: JSON.stringify(policy),
+      formatted: pretty,
+      "custom whitespace": "\t" + pretty.replaceAll("\n", "\r\n\t").replace("two", "\\u0074wo")
+    }[format];
+    fs.writeFileSync(path.join(h.work, file), text);
+    gitRun(h.work, "-c", "user.name=seed", "-c", "user.email=seed@example.com", "commit", "-am", "Set policy");
+    gitRun(h.work, "push", "origin", "main");
+    h.pull.base.sha = gitRun(h.work, "rev-parse", "main");
+    fs.writeFileSync(path.join(h.root, "pr-state", "template.json"), JSON.stringify(h.pull));
+    const result = h.run();
+    if (format === "duplicate field" || format === "rounded number") {
+      assert.notEqual(result.status, 0, result.stdout);
+      assert.match(result.stderr, /unity-enrollment-policy\.json.*lossless/);
+      assert.equal(authorizationBranchOnRemote(h, h.pull.head.ref), "");
+      assert.doesNotMatch(fs.readFileSync(h.events, "utf8"), /--method POST|gh workflow run/);
+    } else {
+      assert.equal(result.status, 0, result.stderr);
+      const offered = JSON.parse(gitRun(h.work, "show", "origin/" + h.pull.head.ref + ":" + file));
+      for (const key of ["approvedLockShas", "approvedReturnShas"]) policy[key].push(h.shasByTag.get("v1.15.0"));
+      assert.deepEqual(offered, policy);
+    }
+  });
+}
 
 // The authorization script reads the reviewed policy and writes the same file
 // back, so a byte it cannot decode would be committed as U+FFFD inside a pull
@@ -578,6 +647,16 @@ for (const stage of ["commit", "push", "PR creation"]) {
   });
 }
 
+function assertOfferRecovery(h, result, sha) {
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.ok(result.stderr.includes(h.pull.head.ref));
+  assert.ok(result.stderr.includes(sha));
+  assert.match(result.stderr, /owner/);
+  assert.match(result.stderr, /draft/);
+  assert.match(result.stderr, /retry/i);
+  assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE-API-DETAIL|test-release-token/);
+}
+
 for (const [problem, options] of [
   ["foreign receipt", { pullResponse: '.html_url = "https://github.com/another/repo/pull/123"' }],
   ["missing receipt", { pullResponse: "empty" }],
@@ -601,8 +680,7 @@ for (const [problem, options] of [
     });
     fs.writeFileSync(h.list, "[]");
     const result = h.run();
-    assert.notEqual(result.status, 0, result.stdout);
-    assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE-API-DETAIL/);
+    assertOfferRecovery(h, result, gitRun(h.work, "rev-parse", "HEAD"));
     assert.equal(JSON.parse(fs.readFileSync(h.created)).draft, true);
     assert.doesNotMatch(fs.readFileSync(h.events, "utf8"), /gh pr ready|gh pr close|gh workflow run/);
     assert.notEqual(authorizationBranchOnRemote(h, "release-authorization/v1.15.0"), "");
@@ -618,24 +696,55 @@ for (const [status, response] of [
       prCreateStatus: status, pullResponse: response
     });
     const result = h.run();
-    assert.notEqual(result.status, 0);
-    assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE-API-DETAIL/);
+    assertOfferRecovery(h, result, gitRun(h.work, "rev-parse", "HEAD"));
+    assert.match(result.stderr, /Cannot verify/);
     assert.notEqual(authorizationBranchOnRemote(h, h.pull.head.ref), "");
     assert.doesNotMatch(fs.readFileSync(h.events, "utf8"), /gh workflow run/);
   });
 }
 
-test("a 403 refusal cannot delete the branch of another accepted draft", (t) => {
-  const h = releaseAuthorizationHarness(t, {
-    publishedReleases: defaultPublishedReleases(), authorizedTags: ["v1.14.0"],
-    prCreateStatus: "403", competingDraft: true
-  });
-  const result = h.run();
-  assert.notEqual(result.status, 0);
-  assert.equal(fs.readFileSync(h.events, "utf8").match(/--method GET/g)?.length, 2);
-  assert.equal(gitRun(h.remotePath, "rev-parse", "refs/heads/" + h.pull.head.ref),
-    JSON.parse(fs.readFileSync(h.created)).head.sha);
-});
+for (const status of ["401", "403"]) {
+  for (const scenario of ["no PR", "visible draft", "stale empty listing"]) {
+    test(`HTTP ${status} preserves the exact offer with ${scenario} and never attempts deletion`, (t) => {
+      const h = releaseAuthorizationHarness(t, {
+        publishedReleases: defaultPublishedReleases(), authorizedTags: ["v1.14.0"],
+        prCreateStatus: status, competingDraft: scenario !== "no PR"
+      });
+      if (scenario === "stale empty listing") fs.writeFileSync(h.list, "[]");
+      writeExecutable(path.join(h.root, "shims", "git"), [
+        "#!/usr/bin/env bash", 'export PATH="${PATH#*:}"',
+        'if [[ "$1" == push ]]; then printf "git %s\\n" "$*" >> "$TEST_EVENTS"; fi',
+        'exec git "$@"'
+      ].join("\n"));
+
+      const result = h.run();
+      const sha = gitRun(h.work, "rev-parse", "HEAD");
+      const ref = "refs/heads/" + h.pull.head.ref;
+      const events = fs.readFileSync(h.events, "utf8");
+      assert.equal(events.match(/^git push /gm)?.length, 1, events);
+      assert.ok(events.includes(`--force-with-lease=${ref}: origin ${sha}:${ref}`));
+      assert.equal(authorizationBranchOnRemote(h, ref), `${sha}\t${ref}`);
+      assert.equal(events.match(/--method GET/g)?.length, 1);
+      assert.doesNotMatch(events, /gh workflow run/);
+      assertOfferRecovery(h, result, sha);
+      assert.match(result.stderr, /refused the authorization draft/);
+      if (scenario !== "no PR") {
+        assert.equal(JSON.parse(fs.readFileSync(h.created)).head.sha, sha);
+        return;
+      }
+
+      gitRun(h.work, "checkout", "main");
+      fs.writeFileSync(h.events, "");
+      const retry = h.run("", "", "201");
+      assert.equal(retry.status, 0, retry.stderr);
+      assert.equal(JSON.parse(fs.readFileSync(h.created)).head.sha, sha);
+      const retryEvents = fs.readFileSync(h.events, "utf8");
+      assert.doesNotMatch(retryEvents, /git push/);
+      assert.match(retryEvents, /--method POST/);
+      assert.match(retryEvents, /gh workflow run/);
+    });
+  }
+}
 
 for (const alias of ["v1", "v1.19.0-rc.1"]) {
   test("a change to " + alias + " does not prevent CI on the verified draft", (t) => {
@@ -855,9 +964,26 @@ for (const status of ["201", "403"]) {
     assert.doesNotMatch(events, /gh workflow run/);
     assert.equal(gitRun(h.work, "log", "-1", "--format=%s"), "New work");
     assert.equal(authorizationBranchOnRemote(h, ref), `${gitRun(h.work, "rev-parse", "HEAD")}\t${ref}`);
-    assert.match(result.stderr, status === "403" ? /Could not delete/ : /Cannot confirm the authorization branch tip/);
+    assertOfferRecovery(h, result, gitRun(h.work, "rev-parse", "HEAD^"));
+    if (status === "201") assert.match(result.stderr, /Cannot confirm the authorization branch tip/);
   });
 }
+
+test("a lost push response keeps the branch and reports the exact offer", (t) => {
+  const h = releaseAuthorizationHarness(t, {
+    publishedReleases: defaultPublishedReleases(), authorizedTags: ["v1.14.0"]
+  });
+  writeExecutable(path.join(h.root, "shims", "git"), [
+    "#!/usr/bin/env bash", 'export PATH="${PATH#*:}"',
+    'if [[ "$1" == push ]]; then git "$@"; echo PRIVATE-API-DETAIL >&2; exit 1; fi',
+    'exec git "$@"'
+  ].join("\n"));
+  const result = h.run();
+  const sha = gitRun(h.work, "rev-parse", "HEAD");
+  assertOfferRecovery(h, result, sha);
+  assert.equal(gitRun(h.remotePath, "rev-parse", "refs/heads/" + h.pull.head.ref), sha);
+  assert.doesNotMatch(fs.readFileSync(h.events, "utf8"), /--method POST|gh workflow run/);
+});
 
 test("release authorization can retry an unchanged orphan without editing or deleting it", (t) => {
   const h = releaseAuthorizationHarness(t, {
@@ -880,22 +1006,8 @@ test("release authorization can retry an unchanged orphan without editing or del
   fs.writeFileSync(h.events, "");
   const failed = h.run("", "", "403");
   assert.match(fs.readFileSync(h.events, "utf8"), /--method POST/);
-  assert.notEqual(failed.status, 0);
+  assertOfferRecovery(h, failed, original);
   assert.equal(gitRun(h.remotePath, "rev-parse", ref), original);
-});
-
-test("release authorization removes only its own unused branch after a verified 401 refusal", (t) => {
-  const harness = releaseAuthorizationHarness(t, {
-    publishedReleases: defaultPublishedReleases(),
-    authorizedTags: ["v1.14.0"],
-    prCreateStatus: "401"
-  });
-
-  const result = harness.run();
-
-  assert.notEqual(result.status, 0);
-  assert.match(fs.readFileSync(harness.events, "utf8"), /--method POST/);
-  assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
 });
 
 
