@@ -139,6 +139,22 @@ Authorization still requires a protected merge.
   no tags failed. Outside validation, a source archive or a shallow
   checkout without stable tags reports one named skip. The devcontainer
   smoke test still checks both approvals.
+- A further #455 review found a gap in the recovery instructions.
+  A branch without a PR can block a retry after `main` advances.
+  The script compares the offer's parent. Keep that check and the
+  ban on automatic deletion. Document how the owner can approve one
+  exact removal after checking the failed run, branch and PR history.
+  Keep other writers idle and preserve a recovery ref. Recheck the
+  newest publication on a fresh run. Recovery grants no approval.
+- Three local tests used a disposable Git remote. A simulated 403 left
+  the offer intact. After an empty commit on `main`, retries with
+  a discovered or explicit version stopped before PR creation or CI.
+  A wrong expected SHA blocked removal. After saving the commit and
+  removing the confirmed orphan, a fresh retry created one two-file
+  draft on the new base.
+  It requested CI once. The saved commit remained available.
+  A prior decline prevented another offer. A newer stable release
+  received its own branch and left the old branch intact.
 - Keep the existing operations guidance. Its requirement to synchronize
   live facts already covers this case. Keep the release-specific history
   rule in the runbook and regression tests.
