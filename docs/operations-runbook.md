@@ -742,125 +742,41 @@ can occur after the Unity steps finish. Check the license evidence and
 exact lock release separately. A hook failure still fails the job. Leave
 Windows services, gates and permissions to the runner administrator.
 
-For #425, the owner authorized read-only inspection on DAD-MACHINE
-and ELI-MACHINE. Use **Inspect the Windows runner completion hook** only on
-protected `main`. Supply the reviewed SHA and target. The owner account
-must start the run. Confirm the registration freeze. Keep registrations,
-group membership and labels fixed from dispatch through completion.
-Defer the inspection during changes. For a retry, use a fresh dispatch
-to check the current inventory. Never rerun the Windows job alone.
-A preflight cannot freeze the group.
+For #425, reconstruct the sequence from the job log. Find the last
+licensed step and its return evidence, the matching holder's release,
+then the completion hook. Avoid a second return or unlock when the first
+already succeeded.
 
-The hosted job checks the exact ref and confirmation before checkout.
-It checks the whole default organization group, including busy and
-offline members. The job requires that same group and all
-[requested labels](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/use-in-a-workflow).
-Verify the origin of every group named `Default`. Require one local
-default group. Check for a complete inventory, distinct runner names,
-printable ASCII labels and one consistent platform label on each member.
+A maintenance process can block its own progress if it holds an
+exclusive gate while waiting for a worker whose completion hook
+needs that gate. A matching schedule is a lead. Establish the actual
+file operation and overlap before attributing a historical failure.
+Keep host records, scripts and file fingerprints private.
 
-- Every target requires `self-hosted`, `Windows` and `RAM-64GB`.
-- DAD also requires `DAD-MACHINE`. ELI also requires `fast`.
-  Only the requested runner can match all four labels.
-- Use `Windows-pool` only when either approved host is acceptable.
-  Every match for the three pool labels must be DAD or ELI.
+The runner administrator owns the installed hooks and maintenance
+tasks. Use the administrator's maintenance source and normal change
+process. The temporary inspection workflow has been retired.
+Do not install a hook or modify the runner from a consumer workflow.
 
-An unrelated Windows member can share the group only if it lacks at
-least one requested label. Stop if there are no matches or any other
-machine could receive the job.
-Normal [runner hooks](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts) can run on
-assignment before any workflow step. The first step checks the registered
-name and the computer name before checkout. The script checks them again
-before reading any files. This job uses no Unity license.
-
-If preflight fails, use the fixed reason in **Verify the approved runner
-set**.
-
-- If GitHub limited requests, wait for the rate limit to clear. Confirm
-  the registration freeze again before a new manual run.
-- For access failures, check the reader installation and its runner read
-  permission.
-- For inventory failures, ask the owner to verify the default group and
-  its members. Check that platform labels agree with each operating system.
-  Confirm that the requested labels select only the intended runners.
-
-A missing field or incomplete list cannot establish eligibility. Keep the
-job stopped if there is any doubt. Do not log API responses or add a
-fallback runner.
-
-The pinned encryption certificate expires on 2026-12-26 16:25:19 UTC.
-After expiry, the Windows step fails before inspection. It reports a
-generic error about the target, permissions and certificate. If another
-inspection is necessary, generate a new document encryption certificate.
-Keep the private key with the operator. In one protected review, update
-`tools/workflows/watchdog-recipient.b64`, the SHA-256 digest of the DER
-certificate in `Assert-Inspection` in `tools/workflows/inspect-watchdog.ps1`,
-and the expiry here. Dispatch only after the update merges.
-
-The artifact contains one CMS message and expires after one day.
-Confirm the run, attempt, SHA and artifact digest before local decryption.
-Never put a key, hook, account name or decrypted report in an issue, log
-or commit.
-
-The report identifies the script by SHA-256 and includes a sanitized token
-sequence. The scanner hides numbers, comments and arbitrary strings.
-It keeps fixed names in recognized commands and file arguments.
-Treat that sequence as diagnostic evidence only. `unsupported`
-means the script was readable but the scan could not safely summarize it.
-This can include a multiline argument list, split expression or bare
-`--` marker. The marker can turn apparent parameters into literal data.
-For a hook, `unavailable` means the tool could not read the permitted file.
-Fingerprints identify files at fixed locations. They cannot prove which
-build ran during a past job.
-
-The owner approved a private check of DockerRunnerWatchdog service
-and maintenance records on both hosts. Do not list tasks or query
-accounts, commands or task definitions.
-
-- Compare UTC times with the affected jobs. Retain only operation and
-  outcome categories. Text labels can reflect a negative statement.
-  Never infer success, a gate holder or a cause from these labels.
-- The incident windows cover 00:45 through 02:15 Pacific on Sundays
-  from 1 November through 20 December 2026. Include both occurrences
-  of 01:00 on 1 November. Also check 01:45 through 02:30 Pacific on
-  28 November and 17 December.
-- Use the exact watchdog provider in the Application log. Limit the
-  System query to service control events for the two fixed spellings
-  of the watchdog service. Verify each provider and time again locally.
-  Read events directly, newest first, without rendering messages or
-  listing providers. Each query can read 513 events. Drop the last one
-  at that limit. For Application events, use up to eight consecutive
-  string fields of at most 8,192 characters each. Stop at the first
-  unsupported field. Mark an incomplete sample `partial`.
-- On DAD only, check `Microsoft-Windows-TaskScheduler/Operational` for
-  provider `Microsoft-Windows-TaskScheduler`. Limit the query to events
-  100 and 102 for `\DockerRunnerWatchdog\UnityPlatformModules`.
-  Select only `TaskName` from the event data. Recheck the channel,
-  provider, ID, name and time locally. Apply the same event limit.
-  `records.task` has a separate status. Each event contains UTC,
-  `maintenance` and either `started` or `finished`. A finish event alone
-  cannot establish success. Do not query task history on ELI.
-- Under `C:\ProgramData\DockerRunnerWatchdog`, check only the fixed log
-  names in `Get-WatchdogLogPaths`. Check `watchdog.jsonl` at the root
-  first. Allow writers and rotation. Stop at
-  12 readable files, 512 matching rows or the 45-second processing budget.
-  Inspect up to 20,000 lines in the last 2 MiB of each file.
-  Use complete UTF-8 lines with an explicit UTC offset or `Z`.
-  Skip unsupported times and incomplete records. Accept LF or CRLF
-  endings. Reject embedded controls and line separators, including
-  escapes in the JSON fields used for classification.
-- Compare SHA-256 fingerprints at the fixed hook, script and binary
-  locations. Do not follow paths from a file, setting or service.
-  On DAD only, also hash `Invoke-UnityHelpersMaintenance.ps1`,
-  `RunnerMaintenance.psm1` and `Ensure-UnityPlatformModules.ps1` in
-  the `maintenance` subdirectory. Omit unavailable files. Keep no
-  maintenance script text.
-
-A status of `observed` applies only to that event query. A limit,
-an incomplete read or a fixed file sample gives `partial`. A status of
-`unavailable` can mean no data, insufficient access or a failed query.
-An empty result cannot rule out maintenance. Do not change the service
-or bypass a failed hook based on these reports.
+1. Reproduce with a disposable gate and an already admitted worker.
+   Start maintenance, then finish the worker and queue another job.
+   The first completion must be able to take the gate during the drain.
+   The next job must stay blocked until maintenance finishes.
+2. Keep maintenance operations serialized. Use short gate transactions
+   to publish and withdraw the admission fence. Leave the gate available
+   while waiting for workers or installing modules. Preserve any other
+   owner's fence and stop on uncertain active work.
+3. Hold a disposable gate past the completion deadline. Require a failed
+   job and a bounded diagnostic with hook path or name, version, lock
+   name, elapsed time, attempts, retry flag, operation and error category.
+   Identify a holder only when observed. Use `unknown` otherwise. Check
+   file cleanup failure separately from an open failure. Never print raw
+   exceptions, account details, command lines or file contents.
+4. Have the administrator verify the installed revision and observe
+   a representative consumer job across a maintenance boundary. Confirm
+   clean return, exact lock release, hook completion and subsequent
+   admission. Keep a backup for rollback. A synthetic test alone cannot
+   verify an installed repair.
 
 ## Operator quick reference
 

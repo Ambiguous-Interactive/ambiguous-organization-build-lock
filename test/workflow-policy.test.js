@@ -16,7 +16,6 @@ const expectedWorkflowJobs = new Map([
   ["dependabot-auto-merge.yml", ["dependabot"]],
   ["devcontainer.yml", ["build"]],
   ["dx-unity-automation-audit.yml", ["audit"]],
-  ["inspect-runner-watchdog.yml", ["runner-preflight", "inspect"]],
   ["lock-recovery-audit.yml", ["audit"]],
   ["merge-policy-audit.yml", ["audit"]],
   ["onboard-unity-repository.yml", ["onboard"]],
@@ -30,7 +29,6 @@ const expectedWorkflowJobs = new Map([
   ["reaper-delivery-audit.yml", ["audit"]],
   ["reap-stale-locks.yml", ["reap"]]
 ]);
-const watchdogHostCheck = "if ($env:RUNNER_NAME -cnotin 'DAD-MACHINE','ELI-MACHINE' -or [Environment]::MachineName -cne $env:RUNNER_NAME -or $env:TARGET -cnotin 'Windows-pool',$env:RUNNER_NAME) { throw 'Unexpected host.' }";
 const expectedWorkflowRunScriptSignatures = new Map([
   [
     "auto-release.yml",
@@ -59,7 +57,6 @@ const expectedWorkflowRunScriptSignatures = new Map([
       "go run ./cmd/workflow-credential-audit .",
       "node --test test/unity-darwin-requirement.test.js test/unity-license-return.test.js",
     "node --test test/native-browser-storage-probe.test.js test/native-unity-license-canary.test.js",
-      "node --test test/inspect-watchdog.test.js",
       "node --test --test-concurrency=4 test/unity-cleanup-evidence.test.js test/unity-cleanup-windows-native-delete.test.js test/unity-cleanup-windows-native-rewrite.test.js test/unity-editor-action.test.js"
     ]
   ],
@@ -72,7 +69,6 @@ const expectedWorkflowRunScriptSignatures = new Map([
     ]
   ],
   ["devcontainer.yml", []],
-  ["inspect-runner-watchdog.yml", ['test "$GITHUB_REF" = refs/heads/main && test "$FROZEN" = true', "node .github/dist/watchdog-runners.js", watchdogHostCheck, "./tools/workflows/inspect-watchdog.ps1"]],
   [
     "qualify-native-unity-license.yml",
     [
@@ -3564,51 +3560,4 @@ test("audits that read the shared encoding guard trigger on a change to it", () 
       `${file} must trigger on ${guardPath}`
     );
   }
-});
-
-test("only a reviewed manual run can inspect the watchdog and upload one ciphertext", () => {
-  const text = readWorkflow("inspect-runner-watchdog.yml");
-  assert.equal(workflowHasTrigger(text, "workflow_dispatch"), true);
-  for (const trigger of ["pull_request", "pull_request_target", "workflow_run", "schedule", "push", "repository_dispatch"]) {
-    assert.equal(workflowHasTrigger(text, trigger), false);
-  }
-  assert.match(text, /^permissions:\s+contents: read\n\njobs:/m);
-  for (const job of jobSections(text)) {
-    assert.match(job.text, /^    if: github\.ref == 'refs\/heads\/main' && github\.ref_protected && github\.sha == inputs\.expected-head-sha && github\.actor_id == '1045249' && github\.actor == github\.triggering_actor$/m);
-    assert.match(job.text, /^    timeout-minutes: 5$/m);
-    assert.doesNotMatch(job.text, /continue-on-error|permissions:|always\(\)/);
-    if (job.name === "inspect") {
-      assert.match(job.text, /^    needs: runner-preflight$/m);
-      assert.ok(job.text.includes("    runs-on:\n      group: org/default\n      labels: ${{ fromJSON(needs.runner-preflight.outputs.labels) }}"));
-      assert.doesNotMatch(job.text, /secrets\.|github\.token|BUILD_LOCK|UNITY_/i);
-    }
-  }
-  const preflight = workflowJobStepMaps(text, "runner-preflight");
-  assert.match(text, /runner-registration-freeze:\n        description: [^\n]+\n        type: boolean\n        required: true\n        default: false/);
-  assert.equal(preflight[0].run, 'test "$GITHUB_REF" = refs/heads/main && test "$FROZEN" = true');
-  assert.deepEqual(preflight[0].env, { FROZEN: "${{ inputs.runner-registration-freeze }}" });
-  assert.equal(preflight.at(-1).run, "node .github/dist/watchdog-runners.js");
-  assert.equal(preflight.at(-1).id, "check");
-  assert.equal(preflight.at(-1).env.TARGET, "${{ inputs.target }}");
-  assert.doesNotMatch(text, /inputs.recipient/);
-  const [guard, ...steps] = workflowJobStepMaps(text, "inspect");
-  assert.equal(guard.run, watchdogHostCheck);
-  assert.equal(guard.shell, "pwsh");
-  assert.deepEqual(guard.env, { TARGET: "${{ inputs.target }}" });
-  assert.equal(guard.if, undefined);
-  assert.equal(steps.length, 3);
-  assert.match(steps[0].uses, /^actions\/checkout@[a-f0-9]{40}$/);
-  assert.deepEqual(steps[0].with, { "persist-credentials": "false" });
-  assert.equal(steps[1].run, "./tools/workflows/inspect-watchdog.ps1");
-  assert.equal(steps[1].shell, "pwsh");
-  assert.deepEqual(steps[1].env, {
-    TARGET: "${{ inputs.target }}"
-  });
-  assert.match(steps[2].uses, /^actions\/upload-artifact@[a-f0-9]{40}$/);
-  assert.deepEqual(steps[2].with, {
-    name: "watchdog-${{ github.run_id }}-${{ github.run_attempt }}",
-    path: "${{ runner.temp }}/watchdog-${{ github.run_id }}-${{ github.run_attempt }}.cms",
-    "retention-days": "1",
-    "if-no-files-found": "error"
-  });
 });
