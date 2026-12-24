@@ -142,9 +142,6 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Check completion hook redaction and encryption
-        run: node --test test/inspect-watchdog.test.js
-
       # The two native cleanup tests are in files of their own so `node --test`
       # gives each one a process. Windows PowerShell compiles the committed
       # helper's C# with Add-Type, which shells out to csc.exe, so one spawn
