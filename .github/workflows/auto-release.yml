@@ -18,6 +18,7 @@ permissions:
 jobs:
   release:
     name: Create semantic release
+    if: github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -64,5 +65,6 @@ jobs:
         run: bash tools/workflows/open-release-authorization-pr.sh
         env:
           RELEASE_VERSION: ${{ steps.semantic.outputs.new_release_version }}
+          PUBLISHED_RELEASE_SHA: ${{ steps.semantic.outputs.new_release_published == 'true' && github.sha || '' }}
           RELEASE_AUTHORIZATION: ${{ steps.release-token.outputs.token }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

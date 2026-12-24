@@ -21,9 +21,9 @@ The committed sources of truth are
 - Runner serialization: `enabled`
 - Resource lifecycle: `enabled`
 - Confirmed-cleanup cooldown: `1` second
-- Latest authorized release for lock and standard return actions: `v1.15.0`
-  at `03518ac5ac2a4a223243c593cc9b453688c92b99`. Darwin return approval is
-  listed separately in `unity-enrollment-policy.json`.
+- See [`publishedRelease`](operations-facts.json) for the latest release
+  authorized for lock and standard return actions. Pin its full commit SHA.
+  Review Darwin return approval separately in `unity-enrollment-policy.json`.
 
 The one-second cooldown remains the live value. Issue #60 tracks literal zero,
 but the concurrent shared-entitlement return collision in issue #83 must be
@@ -148,6 +148,98 @@ aggregate coverage instead of pretending to perform a second paid Unity
 lifecycle.
 
 ## Consumer repin automation
+
+Run `Auto release` from protected `main`. The authorization step checks
+the checkout against the current remote commit. The policy and release
+record must match that commit. The step checks `main` and all stable
+release tag objects before it pushes an offer, creates a draft or
+requests CI. A new alias can change the target. The major alias and
+prerelease tags do not select a release.
+If `main` changes before the push, start a new run from its current tip.
+
+Each release authorization PR must update `publishedRelease` and the two
+standard allowlists together. Verify both tags on the remote. The new tag
+must resolve to the proposed commit. For a new release, verify the tag
+against the publishing run's commit. Stop if a cached tag changes
+commits during the fetch. A retry can run on a later main commit.
+
+Both release commits must be in the first-parent history of `main`.
+A new release must follow the previous approved release on that path.
+A commit from a merged side branch does not qualify. Before you merge,
+compare the proposed SHA with the original publishing run. A tag can
+move to another valid commit on that path before a retry checks it out.
+
+The writer App creates a draft. The workflow verifies the PR receipt,
+writer, branches and commits before requesting `Build lock CI`. A retry
+checks an open draft or ready PR without changing it. Stop if the PR
+history is ambiguous or the offer differs from the expected commit.
+
+The reviewer marks the draft ready. First verify the publication,
+both release tags and the offer against current `main`. Check the two
+files and the CI result on the exact head. Run `Build lock CI` manually
+if the request failed. Keep a stale offer in draft. Update the same
+draft if needed and repeat the checks. Closing without merge declines
+the release and stops automatic offers.
+
+The workflow never deletes an authorization branch. A lost response can
+hide an accepted draft. Even after a refusal, another draft can use the
+same commit before it appears in a listing.
+
+Wait for `Auto release` to finish. Before any manual intervention, check
+the exact `release-authorization/` branch, its owner and the full commit
+in the failure log. Check for a draft, a ready PR or a prior decline.
+If the owner or commit differs, stop and contact the branch owner.
+Never overwrite a different offer.
+
+For an existing draft, use the review steps above. Verify the writer
+App's access before recovery or retry. If no PR exists and `main`
+has not changed, a fresh run can reuse the branch. It checks
+the tree, parent, identities and message. Only commit times can differ.
+
+If `main` advanced after the push, the old parent blocks reuse for
+that version. Check the newest stable publication first. If a newer
+release superseded the offer, leave the old branch alone. Start a
+fresh run for the newer release. Never force an older version.
+
+For the same release, retire a confirmed orphan only as follows.
+Stop if any check is uncertain.
+
+1. Agree on a quiet window with all branch and PR writers, including
+   automation. Keep it through confirmation of removal. A Git lease
+   cannot detect a new PR on the same commit.
+2. Match `refs/heads/release-authorization/vX.Y.Z` and its full SHA
+   to the original failed run. Confirm that run pushed the branch.
+   Its only parent must be that run's old `main` commit. Compare
+   `unity-enrollment-policy.json` and `docs/operations-facts.json` with
+   that parent. Confirm the branch contains no other work.
+3. Check the complete PR history for the branch. Stop for any draft,
+   open or closed PR, prior decline, or lost or pending response.
+   An empty listing alone cannot settle an uncertain request.
+4. Obtain the repository owner's explicit decision to remove that
+   exact ref at that SHA. Only the owner or a maintainer explicitly
+   authorized for this removal may proceed. Save and verify a local
+   recovery ref for the commit.
+5. Recheck the release, remote SHA and PR history. Delete only that branch
+   with a lease requiring the unchanged full SHA. Stop on a mismatch.
+   Confirm the remote branch is absent before ending the quiet window.
+
+Start a fresh `Auto release` run from current protected `main`. Check
+the selected stable release and tag against its original publishing
+run again. Review the new draft and its CI results before approval.
+Recovery grants no release authorization.
+
+Check the previous record against
+the highest stable version tag on an approved lock commit. That commit
+must also have standard return approval. The list order does not establish
+the version. Untagged exceptions do not select a release. Each stable
+tag must identify a commit. Check the policy for duplicate fields or
+numbers that change during JSON conversion before you retry a failed check.
+
+Check which tag consumers would select after approval. A second, higher
+tag on the same commit would change the result. Reject numeric versions
+with leading zeros on any approved or proposed commit. Stop if the facts
+or tags disagree. Merging the PR authorizes the new pins. Publishing a tag
+alone grants no approval.
 
 The scheduled `Repin consumer lock references` workflow removes the manual
 repin step from consumer adoption. On each run it resolves the repin target

@@ -22,6 +22,7 @@ test("auto release workflow is scheduled and uses semantic-release", () => {
   assert.match(text, /^\s*name:\s*Auto release\s*$/m);
   assert.match(text, /^\s*-\s*cron:\s*"0 9 \* \* 1"\s*$/m);
   assert.match(text, /^\s*workflow_dispatch:\s*$/m);
+  assert.match(text, /^  release:\n(?:    name: [^\n]+\n)?    if: github\.ref == 'refs\/heads\/main' && github\.ref_protected$/m);
   assert.match(text, /^\s*concurrency:\s*$/m);
   assert.match(text, /^\s*group:\s*auto-release\s*$/m);
   assert.match(text, /^\s*cancel-in-progress:\s*false\s*$/m);
@@ -68,20 +69,31 @@ test("release authorization stays a reviewed human merge decision", () => {
   assert.doesNotMatch(script, /while IFS= read -r tag/);
   assert.match(script, /Could not list published releases for authorization discovery\./);
   assert.match(script, /refusing to claim the newest published release is authorized/);
-  assert.match(script, /Every published release is already authorized\./);
-  assert.match(script, /git fetch --force origin "refs\/tags\/v\$\{RELEASE_VERSION\}:/);
-  assert.match(script, /git rev-parse "v\$\{RELEASE_VERSION\}\^\{commit\}"/);
+  assert.doesNotMatch(script, /Every published release is already authorized\./);
+  assert.match(workflowText, /^\s*fetch-depth: 0$/m);
+  assert.match(script, /git fetch --no-prune --force origin "refs\/tags\/v\$\{RELEASE_VERSION\}:/);
+  assert.match(script, /git rev-parse --verify "refs\/tags\/v\$\{RELEASE_VERSION\}\^\{commit\}"/);
+  assert.match(script, /RELEASE_VERSION="\$\{newest_tag#v\}"/);
+  assert.doesNotMatch(script, /git rev-parse (?:--verify )?"v/);
   assert.match(script, /\^\[a-f0-9\]\{40\}\$/m);
   assert.match(script, /approvedLockShas/);
   assert.match(script, /approvedReturnShas/);
   assert.match(script, /is already authorized/);
-  assert.match(script, /GH_TOKEN="\$\{RELEASE_AUTHORIZATION:\?RELEASE_AUTHORIZATION is required\}"/);
-  assert.match(script, /git push origin --delete "\$\{branch\}"/);
-  assert.match(script, /Could not open the authorization pull request/);
-  assert.match(script, /git checkout -B "\$\{branch\}" origin\/main/);
+  assert.match(script, /GH_TOKEN: process\.env\.RELEASE_AUTHORIZATION/);
+  assert.match(script, /\$\{RELEASE_AUTHORIZATION:\?RELEASE_AUTHORIZATION is required\}/);
+  assert.doesNotMatch(script, /git push (?:--force |origin --delete )/);
+  assert.equal(script.match(/\bgit push\b/g)?.length, 1);
+  assert.ok(script.includes('--force-with-lease="${branch_ref}:" origin "${offer_sha}:${branch_ref}"'));
+  assert.doesNotMatch(script, /--delete|origin ":\$\{branch_ref\}"|--method DELETE/);
+  assert.match(script, /refused the authorization draft/);
+  assert.match(script, /git checkout -B "\$\{branch\}" "\$\{main_sha\}"/);
   assert.match(script, /before any file mutation/);
   assert.match(script, /git commit -m "chore: authorize v\$\{RELEASE_VERSION\} adoption"/);
-  assert.match(script, /gh pr create/);
+  assert.match(script, /"POST", "--include", "--input", "-"/);
+  assert.match(script, /"GET", "-f", "state=all"/);
+  assert.match(script, /base: "main", draft: true/);
+  assert.match(script, /mark .*ready/i);
+  assert.doesNotMatch(script, /gh pr |markPullRequestReadyForReview|convertPullRequestToDraft/);
   assert.match(script, /gh workflow run "Build lock CI" --ref "\$\{branch\}"/);
   assert.match(script, /merge = the authorization decision/);
   assert.match(script, /credential-bearing return path/);
@@ -92,7 +104,7 @@ test("release authorization stays a reviewed human merge decision", () => {
   const rawTokenUse = script.match(/^\s*(?:(?!GH_TOKEN).)*token/gim) || [];
   assert.deepEqual(rawTokenUse, []);
   const checkoutLine = script.match(/git checkout -B "\$\{branch\}".*/)[0];
-  const mutationLine = script.indexOf("Release SHA is not a full lowercase commit SHA.");
+  const mutationLine = script.indexOf('\nrelease_record "${previous_sha}"\n');
   assert.notEqual(mutationLine, -1);
   assert.ok(script.indexOf(checkoutLine) < mutationLine, "branch checkout must precede policy mutation");
 });
@@ -106,6 +118,9 @@ test("authorization opens on every run so a failed attempt is retried", () => {
   const stepHeader = workflowText.slice(stepStart, stepEnd);
   assert.doesNotMatch(stepHeader, /^\s*if:/m);
   assert.doesNotMatch(stepHeader, /new_release_published/);
+  assert.ok(workflowText.slice(stepEnd).includes(
+    "PUBLISHED_RELEASE_SHA: ${{ steps.semantic.outputs.new_release_published == 'true' && github.sha || '' }}"
+  ));
 });
 
 test("semantic-release never comments on referenced issues", () => {
