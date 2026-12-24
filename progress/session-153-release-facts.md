@@ -53,8 +53,8 @@ Authorization still requires a protected merge.
 - A local rehearsal against
   a bare copy of this repository used a synthetic release. It changed
   only the policy and facts, preserved Darwin approval and passed all 14
-  documentation checks. In a full checkout the tests reject the original
-  stale record. Shallow CI checks both approvals. Authorization uses
+  documentation checks. In a full checkout the tests rejected the original
+  stale record. Shallow CI checked both approvals. Authorization uses
   a full checkout to establish the latest tag.
 - A local retry replaced three branches that held other work. A failed
   PR request also removed a change pushed during creation. No live
@@ -129,6 +129,16 @@ Authorization still requires a protected merge.
   field and a rounded schema version also changed unrelated policy data.
   Check for a lossless rewrite. Compact and formatted policy, custom
   whitespace and an annotated commit all passed the local controls.
+- Review of #455 found that shallow CI skipped the newest approved tag
+  check. A local depth-one PR checkout accepted a stale v1.18.2 record
+  with and without tags. Fetch the tags only in `Validate lock action
+  files`. Keep the checkout shallow to avoid the `lock-state` history.
+  Require a Git checkout and stable tags for that job's JavaScript tests.
+  All 16 local controls passed. A tagged shallow checkout rejected stale
+  facts and accepted a current annotated release. A full checkout with
+  no tags failed. Outside validation, a source archive or a shallow
+  checkout without stable tags reports one named skip. The devcontainer
+  smoke test still checks both approvals.
 - Keep the existing operations guidance. Its requirement to synchronize
   live facts already covers this case. Keep the release-specific history
   rule in the runbook and regression tests.

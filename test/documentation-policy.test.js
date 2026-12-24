@@ -112,6 +112,28 @@ test("incident recovery alert facts and guidance stay synchronized", () => {
   );
 });
 
+test("published release matches the newest approved stable tag", (t) => {
+  const required = process.env.REQUIRE_RELEASE_TAGS === "true";
+  if (!fs.existsSync(path.join(repoRoot, ".git"))) {
+    assert.ok(!required, "Release validation requires a Git checkout with tags");
+    return t.skip("A source archive has no Git tag inventory");
+  }
+  const git = (...args) => execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
+  const tags = git("tag", "--list", "--sort=-version:refname", "v*").split("\n")
+    .filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag));
+  if (!required && !tags.length && git("rev-parse", "--is-shallow-repository") === "true") {
+    return t.skip("This shallow checkout has no stable release tags");
+  }
+  assert.ok(tags.length, "Release validation requires stable tags");
+  const { approvedLockShas } = JSON.parse(read(enrollmentPolicyPath));
+  const commit = (tag) => git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`);
+  const latest = tags.find((tag) => approvedLockShas.includes(commit(tag)));
+  assert.ok(latest, "No stable tag matches an approved lock commit");
+  const { publishedRelease } = JSON.parse(read(factsPath));
+  assert.equal(publishedRelease.tag, latest);
+  assert.equal(publishedRelease.commit, commit(latest));
+});
+
 test("steady-state runbook reports the registered release and consumer inventory", () => {
   const facts = JSON.parse(read(factsPath));
   const enrollmentPolicy = JSON.parse(read(enrollmentPolicyPath));
@@ -133,16 +155,6 @@ test("steady-state runbook reports the registered release and consumer inventory
   assert.match(facts.publishedRelease.commit, /^[a-f0-9]{40}$/);
   assert.ok(enrollmentPolicy.approvedLockShas.includes(facts.publishedRelease.commit));
   assert.ok(enrollmentPolicy.approvedReturnShas.includes(facts.publishedRelease.commit));
-  // A shallow CI checkout can omit release tags. The release workflow
-  // requires a full checkout and checks these facts again before writing.
-  const git = (...args) => execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
-  if (fs.existsSync(path.join(repoRoot, ".git")) && git("rev-parse", "--is-shallow-repository") === "false") {
-    const tags = git("tag", "--list", "--sort=-version:refname", "v*").split("\n");
-    const latest = tags.find((tag) => /^v\d+\.\d+\.\d+$/.test(tag) &&
-      enrollmentPolicy.approvedLockShas.includes(git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`)));
-    assert.equal(facts.publishedRelease.tag, latest);
-    assert.equal(facts.publishedRelease.commit, git("rev-parse", "--verify", `refs/tags/${latest}^{commit}`));
-  }
   assert.match(operations, /\[`publishedRelease`\]\(operations-facts\.json\)/);
   assert.match(operations, /Review Darwin return approval separately/);
   assert.doesNotMatch(operations, /Latest authorized release[^\n]*`v\d/);

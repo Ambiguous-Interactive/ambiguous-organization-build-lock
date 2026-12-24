@@ -1417,6 +1417,22 @@ test("every CI job has a bounded runtime", () => {
   }
 });
 
+test("only CI validation fetches release tags and requires them in the fast tests", () => {
+  const text = readWorkflow("ci.yml");
+  const steps = workflowJobStepMaps(text, "validate");
+  const checkout = steps.find((step) => step.name === "Checkout");
+  const tests = steps.find((step) => step.name === "Run fast action tests");
+
+  assert.match(checkout.uses, /^actions\/checkout@[a-f0-9]{40}$/);
+  assert.equal(checkout.with["persist-credentials"], "false");
+  assert.equal(checkout.with["fetch-depth"] ?? "1", "1");
+  assert.equal(checkout.with["fetch-tags"], "true");
+  assert.equal(tests.env?.REQUIRE_RELEASE_TAGS, "true");
+  assert.equal(text.match(/^\s*fetch-tags:/gm).length, 1);
+  assert.equal(text.match(/^\s*REQUIRE_RELEASE_TAGS:/gm).length, 1);
+  assert.doesNotMatch(readWorkflow("devcontainer.yml"), /fetch-tags:|REQUIRE_RELEASE_TAGS:/);
+});
+
 test("CI installs a pinned ShellCheck release within a step budget", () => {
   const text = readWorkflow("ci.yml");
   const steps = workflowJobStepMaps(text, "validate");
