@@ -2,18 +2,40 @@
 set -euo pipefail
 
 # Open reviewed pull requests that repin consumer lock action references to
-# the newest authorized release. Each new offer enables auto-merge, so GitHub
-# merges it only after every consumer gate passes; a consumer can still merge
-# by hand or disable auto-merge. A closed repin pull request is a consumer
-# answer: the automation never re-offers that repin, never force-pushes, and
-# never edits a default branch.
+# the newest authorized release. A single consumer gets a manual review
+# and merge. Fleet runs request auto-merge once per new offer. Never reopen
+# a declined offer, force-push or edit a default branch.
 
 # The reviewed enrollment policy that drives scope and repin exceptions.
 # REPIN_POLICY_PATH overrides it for tests.
 policy_path="${REPIN_POLICY_PATH:-unity-enrollment-policy.json}"
 lock_repository_prefix="Ambiguous-Interactive/ambiguous-organization-build-lock/"
 
+# Both the token and the write loop use the same selection. Capture
+# the complete list before using any row. Bash does not propagate the
+# status of a failed producer through process substitution.
+selected_consumers() {
+  local rows
+  if ! rows="$(jq -er --arg selected "${REPIN_REPOSITORY:?REPIN_REPOSITORY is required}" '
+    [.repositories[] | select($selected == "all" or .repository == $selected)]
+    | if length == 0 or ($selected != "all" and length != 1)
+      then error("Specify an enrolled owner/repository or all.")
+      else .[] | [.repository, .defaultBranch] | @tsv end
+  ' "${policy_path}")" || [ -z "${rows}" ]; then
+    echo "Cannot select the reviewed repositories." >&2
+    return 1
+  fi
+  printf '%s\n' "${rows}"
+}
+
 resolve_scope() {
+  # Checkout follows main. Reject a stale dispatch or rerun before minting.
+  local head
+  head="$(git rev-parse --verify HEAD)"
+  if [ "${head}" != "${GITHUB_SHA:?GITHUB_SHA is required}" ]; then
+    echo "The checked out policy no longer matches the run commit." >&2
+    exit 1
+  fi
   go run ./cmd/audit-unity-enrollment \
     --policy "${policy_path}" \
     --validate-policy-only
@@ -24,7 +46,7 @@ resolve_scope() {
     exit 1
   fi
   local repositories
-  repositories="$(jq -r '.repositories[].repository | split("/")[1]' "${policy_path}" |
+  repositories="$(selected_consumers | cut -f1 | cut -d/ -f2 |
     LC_ALL=C sort |
     paste -sd, -)"
   if [ -z "${repositories}" ]; then
@@ -39,30 +61,67 @@ resolve_repin_target() {
   # published release. Authorization is the human merge of the release
   # authorization pull request, so the target must resolve to a reviewed
   # release tag that both allowlists approve.
-  git fetch --force origin 'refs/tags/v*:refs/tags/v*' >/dev/null 2>&1 || {
-    echo "Could not fetch release tags for repin target resolution." >&2
-    exit 1
-  }
+  # The reviewed record stops a missing or moved tag from rolling
+  # consumers back to an older release. Require the exact remote ref.
+  local recorded tag_ref
+  local record_pattern=$'^[0-9a-f]{40}\tv[0-9]+[.][0-9]+[.][0-9]+$'
+  if ! recorded="$(jq -ser '
+    select(length == 1) | .[0].publishedRelease
+    | select((.tag | type) == "string" and (.commit | type) == "string")
+    | [.commit, .tag] | @tsv
+  ' docs/operations-facts.json)" ||
+    ! [[ "${recorded}" =~ ${record_pattern} ]]; then
+    echo "The release record is missing or malformed." >&2
+    return 1
+  fi
+  tag_ref="refs/tags/${recorded#*$'\t'}"
+  if ! git fetch --no-prune --force origin "${tag_ref}:${tag_ref}" 'refs/tags/v*:refs/tags/v*' >/dev/null 2>&1; then
+    echo "Could not fetch the recorded release tag and tag inventory." >&2
+    return 1
+  fi
   local target="" target_version=""
-  local sha tag
+  # Not every historical approval has an object in the shallow checkout.
+  # Start with the available version tags. Resolve annotated tags too.
+  local sha tag tags approved type direct direct_type peeled peeled_type
+  if ! approved="$(jq -er '.approvedLockShas[]' "${policy_path}")" ||
+    ! tags="$(git tag --list 'v*' --sort=-version:refname \
+      --format='%(refname:strip=2) %(objectname) %(objecttype) %(object) %(type) %(*objectname) %(*objecttype)')"; then
+    echo "Could not list the approved commits and release tags." >&2
+    return 1
+  fi
+  local -A allowed=()
   while IFS= read -r sha; do
-    [ -n "${sha}" ] || continue
-    tag="$(git tag --points-at "${sha}" 2>/dev/null |
-      grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
-      LC_ALL=C sort -V |
-      tail -n1 || true)"
-    if [ -z "${tag}" ]; then
-      continue
+    [[ "${sha}" =~ ^[0-9a-f]{40}$ ]] || return 1
+    allowed["${sha}"]=1
+  done <<< "${approved}"
+  while read -r tag sha type direct direct_type peeled peeled_type; do
+    [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    # Some Git versions peel nested tags. Check the direct target too.
+    if [[ "${type}" = tag && "${direct_type}" = commit && "${peeled_type}" = commit && "${direct}" = "${peeled}" ]]; then
+      sha="${direct}"
+    elif [ "${type}" != commit ]; then
+      echo "Each stable release tag must name a commit directly or through one annotation." >&2
+      return 1
     fi
-    if [ -z "${target_version}" ] ||
-      [ "$(printf '%s\n%s\n' "${target_version}" "${tag}" | LC_ALL=C sort -V | tail -n1)" = "${tag}" ]; then
-      target="${sha}"
-      target_version="${tag}"
+    [[ "${sha}" =~ ^[0-9a-f]{40}$ ]] || return 1
+    if [[ -n "${allowed[${sha}]:-}" ]]; then
+      if [[ "${tag}" =~ [v.]0[0-9] ]]; then
+        echo "An approved release tag contains leading zeros." >&2
+        return 1
+      fi
+      if [ -z "${target}" ]; then
+        target="${sha}"
+        target_version="${tag}"
+      fi
     fi
-  done < <(jq -r '.approvedLockShas[]' "${policy_path}")
+  done <<< "${tags}"
   if [ -z "${target}" ]; then
     echo "No authorized lock SHA resolves to a release tag; refusing to guess a repin target." >&2
     exit 1
+  fi
+  if [ "${target}"$'\t'"${target_version}" != "${recorded}" ]; then
+    echo "The release record does not match the latest authorized tag and commit." >&2
+    return 1
   fi
   if ! jq -e --arg sha "${target}" '.approvedReturnShas | index($sha)' "${policy_path}" >/dev/null; then
     echo "Repins require the target in approvedReturnShas; ${target} is missing." >&2
@@ -86,11 +145,11 @@ rewrite_pins() {
   # companion that still names an authorized pin no moved pin accounts for
   # fails the run instead of guessing.
   local directory="$1" target_sha="$2" target_version="$3" repository="$4"
-  node - "${directory}" "${target_sha}" "${target_version}" "${policy_path}" "${lock_repository_prefix}" "${repository}" <<'EOF'
+  node - "${directory}" "${target_sha}" "${target_version}" "${policy_path}" "${lock_repository_prefix}" "${repository}" "${5:-}" <<'EOF'
 const fs = require("node:fs");
 const path = require("node:path");
 const { TextDecoder } = require("node:util");
-const [directory, targetSha, targetVersion, policyPath, lockPrefix, repository] = process.argv.slice(2);
+const [directory, targetSha, targetVersion, policyPath, lockPrefix, repository, checkIndex] = process.argv.slice(2);
 // A byte sequence this rewrite cannot read is refused by name. Node replaces
 // every byte it cannot decode with U+FFFD, which is three bytes long. Writing
 // such a file back would destroy a byte the pin does not name. It would also
@@ -825,6 +884,15 @@ const queueWrite = (file, content, location) => {
   } catch {
     throw new Error(refuseUnreadable(location));
   }
+  if (checkIndex === "verify") {
+    // Hash the original bytes and the proposed bytes without Git filters.
+    // The standalone rewrite has no Git dependency.
+    const hash = (input) => require("node:child_process").execFileSync(
+      "git", ["hash-object", "--stdin"], { input, cwd: directory, encoding: "utf8" }
+    ).trim();
+    report.blobs ??= [];
+    report.blobs.push({ path: relativeToConsumer(file.filePath), before: hash(file.bytes), after: hash(content) });
+  }
   pendingWrites.push({ filePath: file.filePath, content });
 };
 for (const source of sources) {
@@ -885,6 +953,15 @@ const reviewedCompanions = companions.map((companion) => {
   const companionPath = path.join(directory, ...companion.path.split("/"));
   let companionStat;
   try {
+    // lstat checks only the last path component. Check every parent
+    // before reading through it, while all writes are still pending.
+    let parent = directory;
+    for (const name of companion.path.split("/").slice(0, -1)) {
+      parent = path.join(parent, name);
+      if (fs.lstatSync(parent).isSymbolicLink()) {
+        throw new Error(`The repin companion ${companion.path} has a linked parent.`);
+      }
+    }
     companionStat = fs.lstatSync(companionPath);
   } catch (error) {
     // Only a missing entry means the companion is absent. A path whose parent
@@ -1017,213 +1094,286 @@ process.stdout.write(`${JSON.stringify(report)}\n`);
 EOF
 }
 
-open_repin_pull_request() {
-  # One pull request body and create call, shared by the fresh-push path and
-  # the identical-branch recovery path. Arguments are explicit so the two
-  # paths cannot drift.
-  local repository="$1" branch_name="$2" label="$3" target_sha="$4"
-  local authorization="$5" file_list="$6" preserved_section="$7" companion_section="$8"
-  local uses_count="$9"
-  local ref_count="${10}"
-  local body_file
-  body_file="$(mktemp "${RUNNER_TEMP:?RUNNER_TEMP is required}/repin-consumer-locks.XXXXXX")"
-  # Each mutation gets its own bullet, and a mutation that did not happen
-  # gets no bullet. A run that moves only a checkout `ref:` moved no `uses:`
-  # reference, and a body that claims otherwise sends a reviewer looking for a
-  # change the diff does not contain.
-  local mutation_bullet=""
-  if [ "${uses_count}" != "0" ]; then
-    mutation_bullet="${mutation_bullet}- Only the \`@<sha>\` suffix of a \`uses:\` reference to
-  \`${lock_repository_prefix%/*}\` changed, plus its \`# vX.Y.Z\` version comment
-  (updated or added).
-"
-  fi
-  if [ "${ref_count}" != "0" ]; then
-    mutation_bullet="${mutation_bullet}- A checkout \`ref:\` naming \`${lock_repository_prefix%/*}\` moved to the
-  same release.
-"
-  fi
-  if [ -z "${mutation_bullet}" ]; then
-    mutation_bullet="- No \`uses:\` pin and no checkout \`ref:\` needed a change; this pull request carries reviewed
-  companion artifacts only.
-"
-  fi
-  local references_section=""
-  if [ -n "${file_list}" ]; then
-    references_section="- Changed references:
-\`\`\`
-${file_list}
-\`\`\`"
-  fi
-  cat > "${body_file}" <<EOF
-Repin the organization lock references to the authorized release ${label}
-(\`${target_sha}\`).
-
-## Review before merge (leaving auto-merge on is the adoption decision)
-
-${mutation_bullet}- Release authorization evidence: the central authorization pull request for
-  this release, merged by a maintainer.
-- The automation enables auto-merge on this pull request. The merge then
-  fires only when every required check and merge rule passes. Disable
-  auto-merge on this pull request to merge by hand instead.
-${references_section}${companion_section}${preserved_section}
-Central automation opens this pull request and enables auto-merge. It never
-edits a default branch and never force-pushes.
-EOF
-  local pr_url
-  if ! pr_url="$(GH_TOKEN="${authorization}" gh pr create \
-    --repo "${repository}" \
-    --head "${branch_name}" \
-    --title "Repin organization lock references to ${label}" \
-    --body-file "${body_file}")"; then
-    echo "::error::${repository}: could not open the repin pull request." >&2
-    exit 1
-  fi
-  rm -f "${body_file}"
-  enable_repin_auto_merge "${repository}" "${authorization}" "${pr_url}"
+# A clean worktree can hide a filter that rewrote other lines. Match both
+# blobs in the saved tree to the planned bytes, and allow no mode changes.
+verify_repin_bytes() {
+  local directory="$1" report="$2" base="$3" tree="$4"
+  printf '%s' "${report}" | node -e '
+const { execFileSync } = require("node:child_process");
+const report = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const expected = new Map(report.blobs.map((file) => [file.path, file]));
+const diff = execFileSync("git", [
+  "diff", "--raw", "--no-abbrev", "--no-renames", "-z", process.argv[2], process.argv[3], "--"
+], { cwd: process.argv[1], encoding: "utf8" }).split("\0");
+if (diff.pop() !== "" || expected.size === 0 || expected.size !== report.blobs.length) process.exit(1);
+for (let i = 0; i < diff.length; i += 2) {
+  const file = expected.get(diff[i + 1]);
+  const change = /^:(100644|100755) \1 ([a-f0-9]{40}) ([a-f0-9]{40}) M$/.exec(diff[i]);
+  if (!file || !change || change[2] !== file.before || change[3] !== file.after) process.exit(1);
+  expected.delete(file.path);
+}
+if (expected.size) process.exit(1);
+' "${directory}" "${base}" "${tree}" || {
+    echo "Could not verify the staged bytes and modes against the planned rewrite." >&2
+    return 1
+  }
 }
 
-enable_repin_auto_merge() {
-  # Option 2 of issue 266: the offer merges itself once every consumer gate
-  # passes, so adoption needs no click. The gates already are the review:
-  # the enrollment audit fails closed on an unauthorized pin, and the
-  # consumer's required contexts and merge rules still apply. The request is
-  # one-time, made when the offer is created. A later consumer change, such
-  # as disabling auto-merge on the pull request, is respected and never
-  # undone. Every failure is best-effort: the offer stays open for a manual
-  # merge, a warning names the gap in the job log, and a summary row keeps
-  # it operator-visible.
-  local repository="$1" authorization="$2" pr_url="$3"
-  local pr_number
-  if [[ "${pr_url}" =~ ^https://github.com/[^/]+/[^/]+/pull/([0-9]+)$ ]]; then
-    pr_number="${BASH_REMATCH[1]}"
-  else
-    echo "::warning::${repository}: opened the repin offer but could not read its pull request URL; auto-merge was not requested." >&2
-    printf '%s\n' "| \`${repository}\` | repin offer is open; auto-merge was not requested (see the job log) |" >> "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}"
-    return 0
+repin_remote_git() {
+  local directory="$1" authorization="$2"
+  shift 2
+  CONSUMER_PUSH_AUTHORIZATION="${authorization}" git -C "${directory}" \
+    -c credential.helper= \
+    -c 'credential.helper=!f() { printf "username=build-lock-repin\npassword=%s\n" "${CONSUMER_PUSH_AUTHORIZATION}"; }; f' \
+    "$@"
+}
+
+verify_repin_refs() {
+  local directory="$1" authorization="$2" repository="$3" base="$4" base_tip="$5" branch_ref="$6" expected_head="$7"
+  local base_row="${base_tip}"$'\t'"refs/heads/${base}" head_row="${expected_head}"$'\t'"${branch_ref}" remote
+  remote="$(repin_remote_git "${directory}" "${authorization}" \
+    ls-remote --refs "https://github.com/${repository}.git" "refs/heads/${base}" "${branch_ref}")" || return 1
+  [[ "${remote}" == "${base_row}"$'\n'"${head_row}" || "${remote}" == "${head_row}"$'\n'"${base_row}" ]]
+}
+
+verify_repin_commit() {
+  # A shallow fetch hides the parent. Read the raw header and require
+  # exactly one parent and the tree from the reviewed index.
+  git -C "$1" cat-file commit "$2" |
+    LC_ALL=C awk -v base="$3" -v tree="$4" '
+      NR == 1 { content = ($0 == "tree " tree) }
+      NR == 2 { matches = ($0 == "parent " base) }
+      /^$/ { body = 1 }
+      !body && /^parent / { parents++ }
+      END { exit !(body && content && matches && parents == 1) }
+    '
+}
+
+write_repin_body() {
+  # The fresh push and identical-branch recovery share one body.
+  local repository="$1" body_file="$2" label="$3" target_sha="$4"
+  local files="$5" notes="$6" uses_count="$7" ref_count="$8"
+  local why="The build lock files need to match the authorized release ${label}."
+  local changes="- Use the approved build lock commit \`${target_sha}\`."
+  local uses_word="entries" ref_word="entries"
+  if [ "${uses_count}" = 1 ]; then uses_word="entry"; fi
+  if [ "${ref_count}" = 1 ]; then ref_word="entry"; fi
+  if [ "${uses_count}" != "0" ]; then
+    changes="${changes}
+- Update ${uses_count} action \`uses:\` ${uses_word}."
   fi
-  # An omitted mergeMethod defaults to merge commits, which many consumers
-  # disallow. Read the allowed methods with the offer identity in one call
-  # and prefer squash: each offer is one reviewed commit.
-  local method_line
-  if ! method_line="$(GH_TOKEN="${authorization}" gh api graphql \
+  if [ "${ref_count}" != "0" ]; then
+    changes="${changes}
+- Update ${ref_count} policy checkout \`ref:\` ${ref_word}."
+  fi
+  if [ "${uses_count}" = "0" ] && [ "${ref_count}" = "0" ]; then
+    changes="${changes}
+- Refresh only the reviewed companion files."
+  fi
+  local merge="This offer needs a manual merge after review and required checks."
+  if [ "${REPIN_REPOSITORY}" = all ]; then
+    merge="The workflow requests auto-merge once. Required checks still apply."
+  fi
+  local evidence="The [repin run](https://github.com/${lock_repository_prefix}actions/runs/${GITHUB_RUN_ID}) verified ${files} in the index."
+  local what="**What:**"
+  if [ "${repository}" = "Ambiguous-Interactive/IshoBoy" ]; then
+    what="**What changed:**"
+  fi
+  if [ "${repository}" = "Ambiguous-Interactive/DoxReloaded" ]; then
+    cat > "${body_file}" <<EOF || return 1
+DISCLOSURE: LLM-GENERATED TEXT
+
+## Tasks
+
+${changes}
+
+## Why
+
+${why}
+
+## Result
+
+${evidence}
+${notes}
+
+## Open
+
+${merge}
+EOF
+  else
+    cat > "${body_file}" <<EOF || return 1
+DISCLOSURE: LLM-GENERATED TEXT
+
+**Why:**
+${why}
+
+${what}
+${changes}
+- ${merge}
+
+**How we know:**
+${evidence}
+${notes}
+EOF
+  fi
+}
+
+repin_offer_identity() {
+  # Verify both tips before acting. After close, refs can move. Confirm
+  # the closed state of the same PR by its stable node ID.
+  local repository="$1" authorization="$2" pr_number="$3" base="$4"
+  local head="$5" expected_head="$6" expected_base="$7" closed_id="${8:-}"
+  GH_TOKEN="${authorization}" gh api graphql \
     -f owner="${repository%%/*}" \
     -f name="${repository#*/}" \
     -F number="${pr_number}" \
     -f query='query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
-        pullRequest(number: $number) { id }
+        nameWithOwner
+        pullRequest(number: $number) {
+          id number state headRefName baseRefName headRefOid baseRefOid isCrossRepository
+          author { login __typename }
+        }
         squashMergeAllowed
         mergeCommitAllowed
         rebaseMergeAllowed
       }
-    }' \
-    --jq '.data.repository as $r |
-      (($r.squashMergeAllowed | not) and ($r.mergeCommitAllowed | not) and ($r.rebaseMergeAllowed | not)) as $noneAllowed |
-      if ($r.pullRequest.id // "" | startswith("PR_") | not) or $noneAllowed then ""
-      elif $r.squashMergeAllowed then "\($r.pullRequest.id)\tSQUASH"
-      elif $r.mergeCommitAllowed then "\($r.pullRequest.id)\tMERGE"
-      else "\($r.pullRequest.id)\tREBASE"
-      end')"; then
-    echo "::warning::${repository}: could not read the repin offer #${pr_number} identity; auto-merge was not requested." >&2
-    printf '%s\n' "| \`${repository}\` | repin offer #${pr_number} is open; auto-merge was not requested (see the job log) |" >> "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}"
+    }' 2>/dev/null | jq -ers --arg repository "${repository}" --argjson number "${pr_number}" \
+      --arg base "${base}" --arg base_oid "${expected_base}" --arg head "${head}" --arg oid "${expected_head}" \
+      --arg closed_id "${closed_id}" '
+      select(length == 1) | .[0] | select((has("errors") | not) or .errors == [])
+      | .data.repository as $r | $r.pullRequest as $pr
+      | select($r.nameWithOwner == $repository and $pr.number == $number
+          and $pr.isCrossRepository == false and $pr.baseRefName == $base and $pr.headRefName == $head
+          and $pr.author.__typename == "Bot" and $pr.author.login == "ambiguous-build-lock-automation"
+          and ($pr.id | type == "string" and test("^PR_[A-Za-z0-9_-]+\\z")))
+      | if $closed_id != "" then select($pr.state == "CLOSED" and $pr.id == $closed_id)
+        else select($pr.state == "OPEN" and $pr.baseRefOid == $base_oid and $pr.headRefOid == $oid) end
+      | [$pr.id, (if $r.squashMergeAllowed == true then "SQUASH"
+          elif $r.mergeCommitAllowed == true then "MERGE"
+          elif $r.rebaseMergeAllowed == true then "REBASE"
+          else empty end)] | @tsv
+    ' 2>/dev/null
+}
+
+confirm_repin_offer() {
+  # A targeted run requires a verified PR. Fleet runs keep their
+  # manual fallback when the auto-merge request cannot proceed.
+  local repository="$1" authorization="$2" pr_url="$3"
+  local base="$4" head="$5" expected_head="$6" expected_base="$7" success="$8" pr_number=""
+  if [[ "${pr_url}" =~ ^"https://github.com/${repository}/pull/"([1-9][0-9]*)$ ]]; then
+    pr_number="${BASH_REMATCH[1]}"
+  fi
+  # The mutation repeats the head check if the branch moves after this read.
+  local method_line pr_id merge_method
+  if [ -z "${pr_number}" ] || ! method_line="$(repin_offer_identity "${repository}" "${authorization}" "${pr_number}" \
+    "${base}" "${head}" "${expected_head}" "${expected_base}")"; then
+    [ "${REPIN_REPOSITORY}" = all ] || return 1
+    local warning="repin offer${pr_number:+ #${pr_number}} is unconfirmed, so auto-merge was not requested. Check the URL and PR history."
+    echo "::warning::${repository}: ${warning}" >&2
+    printf '%s\n' "| \`${repository}\` | ${warning} |" >> "${GITHUB_STEP_SUMMARY}" || return 1
     return 0
   fi
-  local pr_id merge_method
+  printf '%s\n' "| \`${repository}\` | ${success} |" >> "${GITHUB_STEP_SUMMARY}" || return 1
   pr_id="${method_line%%$'\t'*}"
-  merge_method="${method_line#*$'\t'}"
-  if [ -z "${merge_method}" ] || [ "${merge_method}" = "${method_line}" ]; then
-    echo "::warning::${repository}: repin offer #${pr_number} has no readable identity or no allowed merge method; auto-merge was not requested." >&2
-    printf '%s\n' "| \`${repository}\` | repin offer #${pr_number} is open; auto-merge was not requested (see the job log) |" >> "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}"
+  if [ "${REPIN_REPOSITORY}" != all ]; then
+    [[ "${pr_id}" =~ ^PR_[A-Za-z0-9_-]+$ ]] || return 1
+    printf '%s\n' "| \`${repository}\` | manual merge after review and required checks |" >> "${GITHUB_STEP_SUMMARY}" || return 1
     return 0
   fi
-  # The mutation schema only accepts these merge methods, so an unexpected
-  # value takes the not-requested path instead of a malformed request.
+  merge_method="${method_line#*$'\t'}"
   if ! [[ "${merge_method}" =~ ^(SQUASH|MERGE|REBASE)$ ]]; then
-    echo "::warning::${repository}: repin offer #${pr_number} has no readable identity or no allowed merge method; auto-merge was not requested." >&2
-    printf '%s\n' "| \`${repository}\` | repin offer #${pr_number} is open; auto-merge was not requested (see the job log) |" >> "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}"
+    echo "::warning::${repository}: repin offer #${pr_number} has no allowed merge method; auto-merge was not requested." >&2
+    printf '%s\n' "| \`${repository}\` | repin offer #${pr_number} is open; auto-merge was not requested (see the job log) |" >> "${GITHUB_STEP_SUMMARY}" || return 1
     return 0
   fi
   if ! GH_TOKEN="${authorization}" gh api graphql \
     -f id="${pr_id}" \
     -f method="${merge_method}" \
-    -f query='mutation($id: ID!, $method: PullRequestMergeMethod!) {
-      enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) { pullRequest { number } }
-    }' \
-    --jq '.data.enablePullRequestAutoMerge.pullRequest.number' >/dev/null; then
-    echo "::warning::${repository}: repin offer #${pr_number} is open but auto-merge was not enabled; the offer waits for a manual merge. Common causes: the repository setting \`Allow auto-merge\` is off, or the ${merge_method} merge method is disallowed." >&2
-    printf '%s\n' "| \`${repository}\` | repin offer #${pr_number} is open; auto-merge was not enabled (see the job log) |" >> "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}"
+    -f expectedHeadOid="${expected_head}" \
+    -f query='mutation($id: ID!, $method: PullRequestMergeMethod!, $expectedHeadOid: GitObjectID!) {
+      enablePullRequestAutoMerge(input: {
+        pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $expectedHeadOid
+      }) { pullRequest { number } }
+    }' 2>/dev/null | jq -es --argjson number "${pr_number}" '
+      length == 1 and (.[0] | ((has("errors") | not) or .errors == [])
+        and .data.enablePullRequestAutoMerge.pullRequest.number == $number)
+    ' >/dev/null 2>&1; then
+    echo "::warning::${repository}: repin offer #${pr_number} auto-merge is unconfirmed. Check the PR, the \`Allow auto-merge\` setting and the ${merge_method} merge method." >&2
+    printf '%s\n' "| \`${repository}\` | repin offer #${pr_number} auto-merge is unconfirmed (see the job log) |" >> "${GITHUB_STEP_SUMMARY}" || return 1
     return 0
   fi
 }
 
+list_repin_offers() {
+  # A head name alone also matches forks and offers to another base.
+  # Apply the same ownership checks to deduplication and closure. Reject
+  # a full page before filtering because more offers could be missing.
+  local repository="$1" base="$2" authorization="$3" head="$4" expected_base="$5" scan_bound=100
+  shift 5
+  local -a head_filter=()
+  if [ -n "${head}" ]; then head_filter=(--head "${head}"); fi
+  GH_TOKEN="${authorization}" gh pr list \
+    --repo "${repository}" --base "${base}" "${head_filter[@]}" "$@" \
+    --limit "${scan_bound}" --json number,state,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,author,url |
+    jq -rs --arg repository "${repository}" --arg base "${base}" --arg head "${head}" \
+      --argjson bound "${scan_bound}" --arg base_oid "${expected_base}" '
+      if length != 1 or (.[0] | type) != "array" then error("unreadable offer list")
+      elif (.[0] | length) >= $bound then error("the offer list may be truncated")
+      elif (.[0] | length != (unique_by(.number) | length)) then error("duplicate pull request number")
+      else .[0][] end
+      | select(.isCrossRepository == false and .baseRefName == $base
+          and .author.is_bot == true and .author.login == "app/ambiguous-build-lock-automation"
+          and (.number | type == "number" and . > 0 and floor == .)
+          and .url == ("https://github.com/" + $repository + "/pull/" + (.number | tostring))
+          and (.headRefName | type == "string" and test("^automation/repin-lock-[0-9a-f]{7}\\z"))
+          and ($head == "" or .headRefName == $head))
+      | if $head != "" then [.number, .headRefName]
+        elif .state == "OPEN" and .baseRefOid == $base_oid
+          and (.headRefOid | type == "string" and test("^[0-9a-f]{40}\\z"))
+        then [.number, .headRefName, .headRefOid]
+        else error("could not verify the listed offer commits and state") end
+      | @tsv
+    '
+}
+
 close_superseded_offers() {
-  # The rewrite moved no pin, so no permitted lock-pin change remains to
-  # reach the authorized release. An open repin offer is then superseded: it
-  # offers a pin move the default branch already satisfies or outruns. Close
-  # every open offer on the automation's exact branch grammar
-  # `automation/repin-lock-<7 hex>`. Offers on any other branch name are
-  # never this automation's, so the grammar filter protects them. A closed
-  # offer never re-opens, the branch stays untouched, and a future release
-  # opens a new offer.
-  local repository="$1" label="$2" target_sha="$3" authorization="$4"
-  local scan_bound=100 listing marker_line page_size open_offers
-  # gh pr list rejects --limit 0 and caps its default page at 30 items, so
-  # the scan asks for a bounded page of 100. A busy repository can hold a
-  # full page of unrelated open pull requests, and then no page of this
-  # size can prove the offer list is complete, so the scan fails closed
-  # there instead of closing offers from a possibly truncated list; raising
-  # the bound is the remedy, not a silent partial close. The first output
-  # line reports the page size, the rest are the automation-branch offers.
-  if ! listing="$(GH_TOKEN="${authorization}" gh pr list \
-    --repo "${repository}" \
-    --state open \
-    --limit "${scan_bound}" \
-    --json number,headRefName \
-    --jq '([(length | tostring), "page-size"] | @tsv),
-      (.[] | select(.headRefName | test("^automation/repin-lock-[0-9a-f]{7}$")) | [(.number | tostring), .headRefName] | @tsv)')"; then
+  # No permitted updates remain. Leave all branches in place and close
+  # only this automation's open offers.
+  local repository="$1" label="$2" target_sha="$3" authorization="$4" base="$5"
+  local directory="$6" base_tip="$7" open_offers
+  if ! open_offers="$(list_repin_offers "${repository}" "${base}" "${authorization}" "" "${base_tip}" --state open)"; then
     echo "::error::${repository}: could not list open repin offers." >&2
     return 1
   fi
-  # Command substitution strips the trailing newline. Parameter expansion
-  # separates the marker from a lone-marker listing; the offer stream is
-  # split through tail, which always reads its full input.
-  marker_line="${listing%%$'\n'*}"
-  page_size="${marker_line%%$'\t'*}"
-  if ! open_offers="$(printf '%s\n' "${listing}" | tail -n +2)"; then
-    echo "::error::${repository}: could not split the offer list." >&2
-    return 1
-  fi
-  # A leading zero would make the arithmetic comparison read the value as
-  # octal, so the bound check could silently pass; reject it here.
-  case "${page_size}" in
-    '' | 0[0-9]* | *[!0-9]*)
-      echo "::error::${repository}: unreadable offer-scan page marker." >&2
-      return 1
-      ;;
-  esac
-  if [ "${page_size}" -ge "${scan_bound}" ]; then
-    echo "::error::${repository}: the open pull request page hit the ${scan_bound} item bound; the offer list may be truncated. Raise the scan bound or reduce the open pull request count." >&2
-    return 1
-  fi
-  local closed=0 offer_number offer_branch
-  while IFS=$'\t' read -r offer_number offer_branch; do
+  local closed=0 offer_number offer_branch offer_tip identity message
+  while IFS=$'\t' read -r offer_number offer_branch offer_tip; do
     [ -n "${offer_number}" ] || continue
-    # Defense in depth for the close mutation: the jq filter already
-    # applied the branch grammar, and a parse drift here would otherwise
-    # close an unrelated pull request number.
-    if ! [[ "${offer_branch}" =~ ^automation/repin-lock-[0-9a-f]{7}$ ]]; then
-      echo "::error::${repository}: offer list row (${offer_number}, ${offer_branch}) left the automation branch grammar; closing nothing." >&2
+    # Earlier closes can take time. Check this PR and both live tips again.
+    if ! [[ "${offer_number}" =~ ^[1-9][0-9]*$ && "${offer_branch}" =~ ^automation/repin-lock-[0-9a-f]{7}$ &&
+        "${offer_tip}" =~ ^[0-9a-f]{40}$ ]] ||
+      ! identity="$(repin_offer_identity "${repository}" "${authorization}" "${offer_number}" \
+        "${base}" "${offer_branch}" "${offer_tip}" "${base_tip}")" ||
+      ! verify_repin_refs "${directory}" "${authorization}" "${repository}" "${base}" "${base_tip}" \
+        "refs/heads/${offer_branch}" "${offer_tip}"; then
+      echo "::error::${repository}: cannot confirm the open offer and both commits before closing." >&2
       return 1
     fi
     if ! GH_TOKEN="${authorization}" gh pr close "${offer_number}" \
       --repo "${repository}" \
       --comment "No permitted lock-pin change remains to reach the authorized
 release ${label} (\`${target_sha}\`). This offer is superseded, so the
-automation closes it. A future release opens a new offer." >/dev/null; then
-      echo "::error::${repository}: could not close superseded repin offer #${offer_number} (${offer_branch})." >&2
+automation closes it. A future release opens a new offer." >/dev/null 2>&1 ||
+      ! repin_offer_identity "${repository}" "${authorization}" "${offer_number}" "${base}" \
+        "${offer_branch}" "${offer_tip}" "${base_tip}" "${identity%%$'\t'*}" >/dev/null; then
+      message="close of repin offer #${offer_number} is unconfirmed. Check the PR history."
+      echo "::warning::${repository}: ${message}" >&2
+      printf '%s\n' "| \`${repository}\` | ${message} |" >> "${GITHUB_STEP_SUMMARY}" || return 1
       return 1
     fi
+    message="closed superseded repin offer #${offer_number}"
+    echo "${repository}: ${message}" >&2 || return 1
+    printf '%s\n' "| \`${repository}\` | ${message} |" >> "${GITHUB_STEP_SUMMARY}" || return 1
     closed=$((closed + 1))
   done <<< "${open_offers}"
   if [ "${closed}" != "0" ]; then
@@ -1242,22 +1392,32 @@ repin_consumer() {
     local directory="consumers/${repository#*/}"
     local label="${target_version:-${target_sha:0:7}}"
     local branch_name="automation/repin-lock-${target_sha:0:7}"
-    rm -rf "${directory}"
+    rm -rf "${directory}" || exit 1
     if ! GH_TOKEN="${authorization}" gh repo clone "${repository}" "${directory}" -- \
-      --branch "${branch}" \
       --single-branch \
       --no-tags \
       --depth 1; then
-      echo "::error::${repository}: could not clone ${branch}." >&2
+      echo "::error::${repository}: could not clone the default branch." >&2
       exit 1
     fi
-    local report
-    if ! report="$(rewrite_pins "${directory}" "${target_sha}" "${target_version}" "${repository}")"; then
+    local checked_out base_tip report
+    if ! checked_out="$(git -C "${directory}" symbolic-ref --quiet HEAD)" ||
+      [ "${checked_out}" != "refs/heads/${branch}" ] || [ "${branch}" = "${branch_name}" ]; then
+      echo "::error::${repository}: the default branch must match the enrolled base and differ from the offer branch." >&2
+      exit 1
+    fi
+    if ! base_tip="$(git -C "${directory}" rev-parse --verify 'HEAD^{commit}')" ||
+      ! [[ "${base_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "::error::${repository}: could not identify the reviewed base commit." >&2
+      exit 1
+    fi
+    if ! report="$(rewrite_pins "${directory}" "${target_sha}" "${target_version}" "${repository}" verify)"; then
       echo "::error::${repository}: could not rewrite the lock references." >&2
       exit 1
     fi
     local changed
-    if ! changed="$(printf '%s' "${report}" | jq -er '.changed')"; then
+    if ! changed="$(printf '%s' "${report}" | jq -er '.changed | numbers')" ||
+      ! [[ "${changed}" =~ ^[0-9]+$ ]]; then
       echo "::error::${repository}: could not read the rewrite report." >&2
       exit 1
     fi
@@ -1270,6 +1430,20 @@ repin_consumer() {
       ! ref_count="$(printf '%s' "${report}" | jq -er '.refs | numbers')" ||
       [[ ! "${uses_count}" =~ ^[0-9]+$ ]] || [[ ! "${ref_count}" =~ ^[0-9]+$ ]]; then
       echo "::error::${repository}: could not read the rewrite counts from the report." >&2
+      exit 1
+    fi
+    # A false zero would authorize closing offers. Reconcile the counters
+    # with each file, including companions that needed no change.
+    if ! printf '%s' "${report}" | jq -e '
+      def count: type == "number" and . >= 0 and . <= 9007199254740991 and floor == .;
+      (.changed | count) and (.uses | count) and (.refs | count) and
+      (.changed != 0 or (has("blobs") | not) or .blobs == []) and
+      (.files | type == "array") and (.companions | type == "array") and
+      all(.files[]; .lines | count and . > 0) and all(.companions[]; .lines | count) and
+      (([.files[].lines] | add // 0) == .uses + .refs) and
+      (.changed == .uses + .refs + ([.companions[].lines] | add // 0))
+    ' >/dev/null; then
+      echo "::error::${repository}: the rewrite counts must match the changed files." >&2
       exit 1
     fi
     local preserved preserved_count
@@ -1309,30 +1483,29 @@ repin_consumer() {
     if [ -n "${unmatched_companions}" ]; then
       printf '%s\n' "${unmatched_companions}" >&2
     fi
-    local companion_section=""
-    if [ -n "${companions}" ] || [ -n "${unmatched_companions}" ]; then
-      companion_section="
-## Reviewed companion artifacts
-
-These policy-reviewed files derive their content from the pin. Each changed
-file moved through its reviewed mechanical rewrite:
-
-${companions}
-"
-      if [ -n "${unmatched_companions}" ]; then
-        companion_section="${companion_section}
-### Missing companion files
-
-${unmatched_companions}
-"
-      fi
+    # Use the run summary for the full exception record. Keep offer text
+    # short enough for the consumers' review checks.
+    local notes
+    if ! notes="$(printf '%s' "${report}" | jq -r '
+      [(.companions[] | select(.lines > 0) | "Updated `\(.path)` (\(.mode))."),
+       (.skipped[] | "Kept `\(.path)` by exception until \(.expiresAt)."),
+       (.unmatched[], .unmatchedCompanions[] | "Review missing `\(.path)`.")] | join(" ")
+    ')"; then
+      echo "::error::${repository}: could not summarize the reviewed files." >&2
+      exit 1
     fi
-    # The rewrite moved nothing: no permitted lock-pin change remains to
-    # reach the authorized release.
+    if [ -n "${preserved}${unmatched}${unmatched_companions}${companions}" ]; then
+      printf '\n### Reviewed files for %s\n\n%s\n%s\n%s\n%s\n' \
+        "${repository}" "${preserved}" "${unmatched}" "${companions}" "${unmatched_companions}" >> "${GITHUB_STEP_SUMMARY}" || exit 1
+    fi
+    # A single-repository request is for a new offer only. Leave older
+    # offers for the scheduled run and consumer review.
     if [ "${changed}" = "0" ]; then
-      local superseded_count
-      if ! superseded_count="$(close_superseded_offers "${repository}" "${label}" "${target_sha}" "${authorization}")"; then
-        echo "::error::${repository}: could not close the superseded repin offers." >&2
+      local superseded_count=0
+      if [ "${REPIN_REPOSITORY}" = all ] &&
+        ! superseded_count="$(close_superseded_offers "${repository}" "${label}" "${target_sha}" "${authorization}" \
+          "${branch}" "${directory}" "${base_tip}")"; then
+        echo "::error::${repository}: superseded offer review is incomplete. Check the PR history." >&2
         exit 1
       fi
       local superseded_note=""
@@ -1340,55 +1513,44 @@ ${unmatched_companions}
         superseded_note="; closed ${superseded_count} superseded repin offer(s)"
       fi
       if [ "${preserved_count}" != "0" ]; then
-        printf '%s\n' "| \`${repository}\` | already pinned to \`${label}\`; ${preserved_count} file(s) preserved by reviewed repin exceptions${superseded_note} |" >> "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}"
+        printf '%s\n' "| \`${repository}\` | no permitted change for \`${label}\`; ${preserved_count} file(s) preserved by reviewed repin exceptions${superseded_note} |" >> "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}" || exit 1
       else
-        printf '%s\n' "| \`${repository}\` | already pinned to \`${label}\`${superseded_note} |" >> "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}"
+        printf '%s\n' "| \`${repository}\` | no permitted change for \`${label}\`${superseded_note} |" >> "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}" || exit 1
       fi
       exit 0
     fi
     local open_prs
-    if ! open_prs="$(GH_TOKEN="${authorization}" gh pr list \
-      --repo "${repository}" \
-      --head "${branch_name}" \
-      --state open \
-      --json number \
-      --jq length)" || ! [[ "${open_prs}" =~ ^[0-9]+$ ]]; then
+    if ! open_prs="$(list_repin_offers "${repository}" "${branch}" "${authorization}" "${branch_name}" "${base_tip}" --state open)"; then
       echo "::error::${repository}: could not list open repin pull requests." >&2
       exit 1
     fi
-    if [ "${open_prs}" != "0" ]; then
-      printf '%s\n' "| \`${repository}\` | repin pull request for \`${label}\` is already open |" >> "${GITHUB_STEP_SUMMARY}"
+    if [ -n "${open_prs}" ]; then
+      printf '%s\n' "| \`${repository}\` | repin pull request for \`${label}\` is already open |" >> "${GITHUB_STEP_SUMMARY}" || exit 1
       exit 0
     fi
     local closed_prs
-    if ! closed_prs="$(GH_TOKEN="${authorization}" gh pr list \
-      --repo "${repository}" \
-      --head "${branch_name}" \
-      --state closed \
-      --json number \
-      --jq length)" || ! [[ "${closed_prs}" =~ ^[0-9]+$ ]]; then
+    if ! closed_prs="$(list_repin_offers "${repository}" "${branch}" "${authorization}" "${branch_name}" "${base_tip}" --state closed)"; then
       echo "::error::${repository}: could not list closed repin pull requests." >&2
       exit 1
     fi
-    if [ "${closed_prs}" != "0" ]; then
+    if [ -n "${closed_prs}" ]; then
       # Merging or closing the repin pull request is final for that target,
       # whoever closed it: a consumer close is a decline, and an automation
       # close removed a superseded offer. Re-offering would override that
       # state, so the repository is skipped and the summary records it. The
       # branch stays in place, so a manual reopen can restore an offer.
       printf '%s\n' "${repository}: a repin pull request for ${label} was closed; the automation left the closed repin pull request in place." >&2
-      printf '%s\n' "| \`${repository}\` | repin pull request for \`${label}\` was closed; a closed offer is never re-offered |" >> "${GITHUB_STEP_SUMMARY}"
+      printf '%s\n' "| \`${repository}\` | repin pull request for \`${label}\` was closed; a closed offer is never re-offered |" >> "${GITHUB_STEP_SUMMARY}" || exit 1
       exit 0
     fi
     if ! git -C "${directory}" checkout -B "${branch_name}"; then
       echo "::error::${repository}: could not create ${branch_name}." >&2
       exit 1
     fi
-    git -C "${directory}" config user.name "github-actions[bot]"
-    git -C "${directory}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-    git -C "${directory}" add .github
-    # Companion paths are validated normalized repository-relative paths with
-    # no option-like leading dash, so the explicit -- guard is sufficient.
+    git -C "${directory}" config user.name "github-actions[bot]" || exit 1
+    git -C "${directory}" config user.email "41898282+github-actions[bot]@users.noreply.github.com" || exit 1
+    git -C "${directory}" add .github || exit 1
+    # A reviewed companion can contain a Git pattern character.
     local companion_paths
     if ! companion_paths="$(printf '%s' "${report}" | jq -r '.companions[] | select(.lines > 0) | .path')"; then
       echo "::error::${repository}: could not read the companion paths from the rewrite report." >&2
@@ -1398,97 +1560,123 @@ ${unmatched_companions}
       if [ -z "${companion_path}" ]; then
         continue
       fi
-      if ! git -C "${directory}" add -- "${companion_path}"; then
+      if ! git -C "${directory}" --literal-pathspecs add -- "${companion_path}"; then
         echo "::error::${repository}: could not stage the companion artifact ${companion_path}." >&2
         exit 1
       fi
     done <<< "${companion_paths}"
-    if git -C "${directory}" diff --cached --quiet; then
-      echo "::error::${repository}: staged repin is empty but ${changed} lines were rewritten." >&2
+    # Exit 1 means Git found a difference. A failed index read cannot
+    # prove a change. Check for missing and unrelated files before push.
+    local difference=0 expected staged count files
+    git -C "${directory}" diff --cached --quiet || difference=$?
+    if [ "${difference}" != 1 ] || ! git -C "${directory}" diff --quiet; then
+      echo "::error::${repository}: could not confirm all changes were staged." >&2
       exit 1
     fi
-    if ! git -C "${directory}" commit -m "chore: repin organization lock references to ${label}"; then
-      echo "::error::${repository}: could not commit the repin." >&2
+    if ! expected="$(printf '%s' "${report}" | jq -ce '
+      [.files[].path, (.companions[] | select(.lines > 0) | .path)] | sort
+    ')" ||
+      ! staged="$(git -C "${directory}" diff --cached --name-only --no-renames -z |
+        jq -Rsec 'split("\u0000") | map(select(length > 0)) | sort')" ||
+      [ "${expected}" != "${staged}" ] ||
+      ! count="$(printf '%s' "${staged}" | jq -er 'length | select(. > 0)')"; then
+      echo "::error::${repository}: the staged files must match the rewrite report." >&2
       exit 1
     fi
-    local file_list
-    file_list="$(printf '%s' "${report}" | jq -r '.files[] | "- `\(.path)` (\(.lines) line\(if .lines == 1 then "" else "s" end))"' )"
-    local preserved_section=""
-    if [ "${preserved_count}" != "0" ]; then
-      preserved_section="
-## Preserved compatibility exceptions
-
-These files kept their current pins. A reviewed repin exception protects each
-caller because a pin-only update would break its input contract:
-
-${preserved}
-"
+    local index_tree local_tip remote_tip branch_ref="refs/heads/${branch_name}"
+    if ! index_tree="$(git -C "${directory}" write-tree)" ||
+      ! [[ "${index_tree}" =~ ^[0-9a-f]{40}$ ]] ||
+      ! verify_repin_bytes "${directory}" "${report}" "${base_tip}" "${index_tree}" ||
+      ! git -C "${directory}" commit -m "ci: repin the build lock to ${label}" ||
+      ! local_tip="$(git -C "${directory}" rev-parse --verify 'HEAD^{commit}')" ||
+      ! [[ "${local_tip}" =~ ^[0-9a-f]{40}$ ]] ||
+      ! verify_repin_commit "${directory}" "${local_tip}" "${base_tip}" "${index_tree}"; then
+      echo "::error::${repository}: could not confirm the commit against the reviewed index and base." >&2
+      exit 1
     fi
-    local remote_tip
-    if ! remote_tip="$(CONSUMER_PUSH_AUTHORIZATION="${authorization}" git -C "${directory}" \
-      -c credential.helper= \
-      -c 'credential.helper=!f() { printf "username=build-lock-repin\npassword=%s\n" "${CONSUMER_PUSH_AUTHORIZATION}"; }; f' \
-      ls-remote "https://github.com/${repository}.git" "refs/heads/${branch_name}" |
-      cut -f1)" || [[ "${remote_tip}" =~ [^0-9a-f] ]]; then
+    local remote
+    if ! remote="$(repin_remote_git "${directory}" "${authorization}" \
+      ls-remote --refs "https://github.com/${repository}.git" "${branch_ref}")"; then
       echo "::error::${repository}: could not read the remote repin branch state." >&2
       exit 1
     fi
-    if [ -n "${remote_tip}" ]; then
-      # The branch already exists without an open or closed pull request: a
-      # previous run pushed it but could not open the pull request. Reuse it
-      # only when its content is exactly this repin's content. The automation
-      # never force-updates a branch that holds other work.
-      if ! CONSUMER_PUSH_AUTHORIZATION="${authorization}" git -C "${directory}" \
-        -c credential.helper= \
-        -c 'credential.helper=!f() { printf "username=build-lock-repin\npassword=%s\n" "${CONSUMER_PUSH_AUTHORIZATION}"; }; f' \
-        fetch --depth 1 "https://github.com/${repository}.git" "${branch_name}"; then
+    remote_tip="${remote%%$'\t'*}"
+    if [ -n "${remote}" ]; then
+      # A previous run may have pushed the branch before PR creation
+      # failed. Verify both its content and its history before reuse.
+      if ! [[ "${remote_tip}" =~ ^[0-9a-f]{40}$ && "${remote}" = "${remote_tip}"$'\t'"${branch_ref}" ]] ||
+        ! repin_remote_git "${directory}" "${authorization}" \
+          fetch --depth 1 "https://github.com/${repository}.git" "${branch_ref}"; then
         echo "::error::${repository}: could not fetch the existing repin branch." >&2
         exit 1
       fi
-      local remote_tree local_tree
-      if ! remote_tree="$(git -C "${directory}" rev-parse 'FETCH_HEAD^{tree}')" ||
-        ! local_tree="$(git -C "${directory}" rev-parse 'HEAD^{tree}')"; then
+      local fetched_tip remote_tree
+      if ! fetched_tip="$(git -C "${directory}" rev-parse --verify 'FETCH_HEAD^{commit}')" ||
+        [ "${fetched_tip}" != "${remote_tip}" ]; then
+        echo "::error::${repository}: the existing repin branch changed during recovery." >&2
+        exit 1
+      fi
+      if ! remote_tree="$(git -C "${directory}" rev-parse --verify 'FETCH_HEAD^{tree}')"; then
         echo "::error::${repository}: could not compare the existing repin branch content." >&2
         exit 1
       fi
-      if [ "${remote_tree}" != "${local_tree}" ]; then
-        printf '%s\n' "${repository}: an existing repin branch holds different content; the automation left the stale repin branch untouched." >&2
-        printf '%s\n' "| \`${repository}\` | existing repin branch has different content; left untouched |" >> "${GITHUB_STEP_SUMMARY}"
+      if [ "${remote_tree}" != "${index_tree}" ]; then
+        printf '%s\n' "${repository}: an existing repin branch holds different content; the automation left the stale repin branch untouched." >&2 || exit 1
+        printf '%s\n' "| \`${repository}\` | existing repin branch has different content; left untouched |" >> "${GITHUB_STEP_SUMMARY}" || exit 1
         exit 0
       fi
-      open_repin_pull_request \
-        "${repository}" "${branch_name}" "${label}" "${target_sha}" \
-        "${authorization}" "${file_list}" "${preserved_section}" "${companion_section}" \
-        "${uses_count}" "${ref_count}"
-      printf '%s\n' "| \`${repository}\` | opened repin pull request to \`${label}\` from the existing branch |" >> "${GITHUB_STEP_SUMMARY}"
-      exit 0
+      if ! verify_repin_commit "${directory}" "${fetched_tip}" "${base_tip}" "${index_tree}"; then
+        echo "::error::${repository}: the existing repin branch must contain a single commit on the reviewed base." >&2
+        exit 1
+      fi
     fi
-    if ! CONSUMER_PUSH_AUTHORIZATION="${authorization}" git -C "${directory}" \
-      -c credential.helper= \
-      -c 'credential.helper=!f() { printf "username=build-lock-repin\npassword=%s\n" "${CONSUMER_PUSH_AUTHORIZATION}"; }; f' \
-      push "https://github.com/${repository}.git" "${branch_name}"; then
-      echo "::error::${repository}: could not push ${branch_name}." >&2
+
+    files="${count} files"
+    if [ "${count}" = 1 ]; then files="1 file"; fi
+    local body_file expected_head="${remote_tip:-${local_tip}}"
+    body_file="$(mktemp "${RUNNER_TEMP:?RUNNER_TEMP is required}/repin-consumer-locks.XXXXXX")" || exit 1
+    trap 'rm -f -- "${body_file}" || exit 1' EXIT
+    write_repin_body "${repository}" "${body_file}" "${label}" "${target_sha}" \
+      "${files}" "${notes}" "${uses_count}" "${ref_count}" || exit 1
+    echo "${repository}: planned offer ${branch_ref} at ${expected_head}." >&2 || exit 1
+    if [ -z "${remote_tip}" ]; then
+      # The empty lease permits creation only. Push the verified commit by ID.
+      if ! repin_remote_git "${directory}" "${authorization}" push --no-follow-tags --force-with-lease="${branch_ref}:" \
+        "https://github.com/${repository}.git" "${local_tip}:${branch_ref}"; then
+        echo "::error::${repository}: cannot confirm the push. Check ${branch_ref} at ${local_tip} before retrying." >&2
+        exit 1
+      fi
+    fi
+
+    # Read both remote refs together after the push or recovery.
+    if ! verify_repin_refs "${directory}" "${authorization}" "${repository}" "${branch}" \
+      "${base_tip}" "${branch_ref}" "${expected_head}"; then
+      echo "::error::${repository}: cannot confirm the reviewed base and offer before PR creation." >&2
       exit 1
     fi
-    open_repin_pull_request \
-      "${repository}" "${branch_name}" "${label}" "${target_sha}" \
-      "${authorization}" "${file_list}" "${preserved_section}" "${companion_section}" \
-      "${uses_count}" "${ref_count}"
-    local lines_word="lines"
-    if [ "${changed}" = "1" ]; then
-      lines_word="line"
+    local pr_url details="(${files})"
+    if [ -n "${remote_tip}" ]; then
+      details="from the existing branch"
+    elif [ "${preserved_count}" != "0" ]; then
+      details="(${files}, ${preserved_count} preserved)"
     fi
-    if [ "${preserved_count}" != "0" ]; then
-      printf '%s\n' "| \`${repository}\` | opened repin pull request to \`${label}\` (${changed} ${lines_word}; ${preserved_count} file(s) preserved) |" >> "${GITHUB_STEP_SUMMARY}"
-    else
-      printf '%s\n' "| \`${repository}\` | opened repin pull request to \`${label}\` (${changed} ${lines_word}) |" >> "${GITHUB_STEP_SUMMARY}"
+    if ! pr_url="$(GH_TOKEN="${authorization}" gh pr create \
+      --repo "${repository}" --base "${branch}" --head "${branch_name}" \
+      --title "ci: repin the build lock to ${label}" --body-file "${body_file}" 2>/dev/null)" ||
+      ! confirm_repin_offer "${repository}" "${authorization}" "${pr_url}" \
+        "${branch}" "${branch_name}" "${expected_head}" "${base_tip}" "opened repin pull request to \`${label}\` ${details}"; then
+      echo "::error::${repository}: cannot confirm the offer. Check ${branch_ref} at ${expected_head} and its PR history before retrying." >&2
+      exit 1
     fi
   )
 }
 
 repin_consumers() {
   local authorization="${CONSUMER_AUTHORIZATION:?CONSUMER_AUTHORIZATION is required}"
+  [[ "${GITHUB_RUN_ID:?GITHUB_RUN_ID is required}" =~ ^[1-9][0-9]*$ ]] || exit 1
   : "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}"
+  local rows
+  rows="$(selected_consumers)" || exit 1
   local target_line target_sha target_version
   if ! target_line="$(resolve_repin_target)"; then
     echo "::error::Could not resolve the repin target from the reviewed policy." >&2
@@ -1500,10 +1688,10 @@ repin_consumers() {
   local repository branch
   while IFS=$'\t' read -r repository branch; do
     if ! repin_consumer "${repository}" "${branch}" "${target_sha}" "${target_version}" "${authorization}"; then
-      printf '%s\n' "| \`${repository}\` | failed; see the job log |" >> "${GITHUB_STEP_SUMMARY}"
+      printf '%s\n' "| \`${repository}\` | failed; see the job log |" >> "${GITHUB_STEP_SUMMARY}" || exit 1
       failed=true
     fi
-  done < <(jq -r '.repositories[] | [.repository, .defaultBranch] | @tsv' "${policy_path}")
+  done <<< "${rows}"
   if [ "${failed}" = true ]; then
     echo "::error::At least one consumer repin failed; the run is red so the gap stays visible." >&2
     exit 1

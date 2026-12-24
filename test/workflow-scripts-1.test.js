@@ -1178,53 +1178,26 @@ test("the repin pull request body lists only the mutations that happened", (t) =
   // The body is what a reviewer reads before approving a merge, so a bullet
   // for a change the diff does not contain sends them looking for something
   // that is not there, and a doubled bullet marker renders as literal text.
-  // `gh` is stubbed: this reads the body the script built and creates nothing.
+  // Replace the dispatch with the real body writer. No PR is created.
+  const script = fs.readFileSync(path.join(scriptsRoot, "repin-consumer-locks.sh"), "utf8");
+  const driver = path.join(root, "driver.sh");
+  fs.writeFileSync(driver, script.replace(/\ncase "\$\{1:-\}" in[\s\S]*$/, '\nwrite_repin_body "$@"\n'));
   const bodyFor = (uses, refs) => {
     const captured = path.join(root, "body-" + uses + "-" + refs + ".md");
-    const bin = path.join(root, "bin-" + uses + "-" + refs);
-    fs.mkdirSync(bin, { recursive: true });
-    const gh = path.join(bin, "gh");
-    fs.writeFileSync(
-      gh,
-      ["#!/usr/bin/env bash",
-       'for a in "$@"; do',
-       '  if [ "$prev" = "--body-file" ]; then cp "$a" "' + captured + '"; fi',
-       '  prev="$a"',
-       "done",
-       'echo "https://github.com/Ambiguous-Interactive/unity-helpers/pull/1"',
-       ""].join("\n"),
-      { mode: 0o755 }
-    );
-    // The dispatch at the end of the script would run a command, so the
-    // functions are sourced from a copy that has it removed.
-    const library = path.join(root, "lib-" + uses + "-" + refs + ".sh");
-    fs.writeFileSync(library, fs.readFileSync(path.join(scriptsRoot, "repin-consumer-locks.sh"), "utf8").replace(/\ncase "\$\{1:-\}" in[\s\S]*$/, "\n"));
-    // The arguments go through "$@" so a backtick in a file list stays text.
-    const driver = path.join(bin, "driver.sh");
-    fs.writeFileSync(
-      driver,
-      ['lock_repository_prefix="Ambiguous-Interactive/ambiguous-organization-build-lock"',
-       "RUNNER_TEMP=" + JSON.stringify(root),
-       "GITHUB_STEP_SUMMARY=" + JSON.stringify(path.join(root, "summary.md")),
-       ". " + JSON.stringify(library),
-       'open_repin_pull_request "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}"',
-       ""].join("\n")
-    );
     const result = childProcess.spawnSync(
       "bash",
-      [driver, "Ambiguous-Interactive/unity-helpers", "repin/x", "v1.14.0",
-       "abc1234567890abcdef1234567890abcdef12345678", "token",
-       "- `unity.yml` (1 line)", "preserved", "companion", String(uses), String(refs)],
-      { cwd: repoRoot, encoding: "utf8", env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH } }
+      [driver, "Ambiguous-Interactive/unity-helpers", captured, "v1.14.0",
+       "abc1234567890abcdef1234567890abcdef12345678", "1 file", "Updated companion.", String(uses), String(refs)],
+      { cwd: repoRoot, encoding: "utf8", env: { ...process.env, GITHUB_RUN_ID: "42", REPIN_REPOSITORY: "all" } }
     );
     assert.equal(result.status, 0, result.stderr);
     return fs.readFileSync(captured, "utf8");
   };
   for (const [uses, refs, expected, absent] of [
-    [1, 0, ["- Only the `@<sha>` suffix"], []],
-    [0, 1, ["- A checkout `ref:` naming"], []],
-    [1, 1, ["- Only the `@<sha>` suffix", "- A checkout `ref:` naming"], []],
-    [0, 0, ["- No `uses:` pin and no checkout `ref:` needed a change"], ["- Only the `@<sha>` suffix", "- A checkout `ref:` naming"]]
+    [1, 0, ["- Update 1 action `uses:` entry."], ["`ref:`", "Refresh only"]],
+    [0, 1, ["- Update 1 policy checkout `ref:` entry."], ["`uses:`", "Refresh only"]],
+    [2, 3, ["- Update 2 action `uses:` entries.", "- Update 3 policy checkout `ref:` entries."], ["Refresh only"]],
+    [0, 0, ["- Refresh only the reviewed companion files."], ["`uses:`", "`ref:`"]]
   ]) {
     const body = bodyFor(uses, refs);
     for (const line of expected) {

@@ -12,7 +12,7 @@ const {
 } = require("./workflow-scripts-support.js");
 
 
-test("consumer repin enables auto-merge on every offer it opens", (t) => {
+test("a fleet run requests auto-merge once on each new offer", (t) => {
   const harness = consumerRepinHarness(t, {
     "unity-helpers": { automation: true },
     "dxmessaging": {}
@@ -36,7 +36,8 @@ test("consumer repin enables auto-merge on every offer it opens", (t) => {
     assert.equal(automerge.length, 1, `${name}: auto-merge is requested once`);
   }
   const summary = fs.readFileSync(harness.summaryPath, "utf8");
-  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1\.14\.0` \(1 line\) \|/);
+  assert.doesNotMatch(result.stderr + summary, /unconfirmed/);
+  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1\.14\.0` \(1 file\) \|/);
 });
 
 
@@ -68,17 +69,13 @@ test("consumer repin closes superseded offers when the default branch already pi
       openOffers: [
         // A foreign-head pull request is never the automation's offer.
         { number: 900, head: "consumer/own-work" },
-        { number: 801, head: "automation/repin-lock-300501e" }
+        { number: 801, head: "automation/repin-lock-300501e" },
+        // The default branch adopted the target outside the current offer.
+        { number: 751 }
       ]
     },
     "dxmessaging": {}
   });
-  // The default branch adopted the target outside the offer, so an open
-  // offer for the current target is redundant too.
-  const openPath = path.join(harness.root, "pr-state", "unity-helpers", "open.json");
-  const open = JSON.parse(fs.readFileSync(openPath, "utf8"));
-  open.push({ number: 751, headRefName: harness.branchName });
-  fs.writeFileSync(openPath, JSON.stringify(open));
 
   const result = harness.run();
 
@@ -88,11 +85,11 @@ test("consumer repin closes superseded offers when the default branch already pi
     "close unity-helpers 751"
   ]);
   assert.deepEqual(repinEventLog(harness).filter((event) => event.startsWith("create")), [
-    `create ${harness.branchName} Repin organization lock references to v1.14.0`
+    `create ${harness.branchName} ci: repin the build lock to v1.14.0`
   ]);
   const summary = fs.readFileSync(harness.summaryPath, "utf8");
-  assert.match(summary, /\| `Ambiguous-Interactive\/unity-helpers` \| already pinned to `v1.14.0`; closed 2 superseded repin offer\(s\) \|/);
-  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1.14.0` \(1 line\) \|/);
+  assert.match(summary, /\| `Ambiguous-Interactive\/unity-helpers` \| no permitted change for `v1.14.0`; closed 2 superseded repin offer\(s\) \|/);
+  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1.14.0` \(1 file\) \|/);
   const comment = fs.readFileSync(
     path.join(harness.root, "pr-state", "unity-helpers", "last-close-comment.md"),
     "utf8"
@@ -131,7 +128,7 @@ test("consumer repin records an already pinned repository without offers", (t) =
 
   assert.equal(result.status, 0, result.stderr);
   const summary = fs.readFileSync(harness.summaryPath, "utf8");
-  assert.match(summary, /\| `Ambiguous-Interactive\/unity-helpers` \| already pinned to `v1.14.0` \|/);
+  assert.match(summary, /\| `Ambiguous-Interactive\/unity-helpers` \| no permitted change for `v1.14.0` \|/);
   assert.equal(repinEventLog(harness).filter((event) => !event.startsWith("clone")).length, 0);
 });
 
@@ -156,5 +153,5 @@ test("consumer repin closes a superseded offer buried under newer pull requests"
     "close unity-helpers 801"
   ]);
   const summary = fs.readFileSync(harness.summaryPath, "utf8");
-  assert.match(summary, /\| `Ambiguous-Interactive\/unity-helpers` \| already pinned to `v1.14.0`; closed 1 superseded repin offer\(s\) \|/);
+  assert.match(summary, /\| `Ambiguous-Interactive\/unity-helpers` \| no permitted change for `v1.14.0`; closed 1 superseded repin offer\(s\) \|/);
 });

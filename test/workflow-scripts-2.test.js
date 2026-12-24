@@ -23,7 +23,7 @@ test("consumer repin skips a closed repin pull request and stays green", (t) => 
   assert.match(result.stderr, /left the closed repin pull request in place/);
   const summary = fs.readFileSync(harness.summaryPath, "utf8");
   assert.match(summary, /\| `Ambiguous-Interactive\/unity-helpers` \| repin pull request for `v1.14.0` was closed; a closed offer is never re-offered \|/);
-  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1.14.0` \(1 line\) \|/);
+  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1.14.0` \(1 file\) \|/);
   assert.equal(
     repinEventLog(harness).filter((event) => event.startsWith("create")).length,
     1,
@@ -47,7 +47,7 @@ test("consumer repin reuses an orphaned repin branch with identical content", (t
   assert.equal(result.status, 0, result.stderr);
   const events = repinEventLog(harness);
   assert.deepEqual(events.filter((event) => event.startsWith("create")), [
-    `create ${harness.branchName} Repin organization lock references to v1.14.0`
+    `create ${harness.branchName} ci: repin the build lock to v1.14.0`
   ]);
   const summary = fs.readFileSync(harness.summaryPath, "utf8");
   assert.match(summary, /\| `Ambiguous-Interactive\/unity-helpers` \| opened repin pull request to `v1.14.0` from the existing branch \|/);
@@ -89,13 +89,13 @@ test("consumer repin keeps the run green when auto-merge is refused", (t) => {
   // offer: the merge gates stay with the consumer, and the summary row keeps
   // the gap operator-visible.
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /::warning::Ambiguous-Interactive\/dxmessaging: repin offer #[0-9]+ is open but auto-merge was not enabled/);
+  assert.match(result.stderr, /::warning::Ambiguous-Interactive\/dxmessaging: repin offer #[0-9]+.*auto-merge is unconfirmed/);
   assert.match(result.stderr, /Allow auto-merge/);
   const events = repinEventLog(harness);
   assert.equal(events.filter((event) => event.startsWith("create ")).length, 1);
   assert.equal(events.filter((event) => event.startsWith("automerge ")).length, 1, "the refused request is attempted once");
   const summary = fs.readFileSync(harness.summaryPath, "utf8");
-  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| repin offer #[0-9]+ is open; auto-merge was not enabled \(see the job log\) \|/);
+  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| repin offer #[0-9]+.*auto-merge is unconfirmed \(see the job log\) \|/);
 });
 
 
@@ -107,7 +107,7 @@ test("consumer repin records a repository where no merge method allows auto-merg
   const result = harness.run();
 
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /no readable identity or no allowed merge method/);
+  assert.match(result.stderr, /has no allowed merge method/);
   const events = repinEventLog(harness);
   assert.equal(events.filter((event) => event.startsWith("prid ")).length, 1);
   assert.equal(events.filter((event) => event.startsWith("automerge ")).length, 0, "no mutation is sent without an allowed merge method");
@@ -137,7 +137,7 @@ test("consumer repin picks the single allowed merge method on restricted reposit
         `automerge-method dxmessaging ${testCase.method}`
       ]);
       const summary = fs.readFileSync(harness.summaryPath, "utf8");
-      assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1\.14\.0` \(1 line\) \|/);
+      assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1\.14\.0` \(1 file\) \|/);
     });
   }
 });

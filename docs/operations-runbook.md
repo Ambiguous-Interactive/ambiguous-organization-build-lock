@@ -241,14 +241,41 @@ with leading zeros on any approved or proposed commit. Stop if the facts
 or tags disagree. Merging the PR authorizes the new pins. Publishing a tag
 alone grants no approval.
 
-The scheduled `Repin consumer lock references` workflow removes the manual
-repin step from consumer adoption. On each run it resolves the repin target
-from the reviewed policy itself: the newest authorized release tag that both
-`approvedLockShas` and `approvedReturnShas` approve. An untagged or
-return-unapproved SHA is never a target, so repins cannot outrun the human
-authorization merge.
+Use `Repin consumer lock references` on protected `main`.
+A run checks that the main checkout matches its commit before it requests
+consumer access. Start a new run if main moved.
 
-For each enrolled repository the workflow clones the default branch, rewrites
+- For one offer, set `repository` to the exact enrolled `owner/repository`.
+  The workflow requests access only to that repository. Review its diff,
+  checks and merge rules. This path needs a manual merge. It leaves
+  existing offers alone, including when no update is needed.
+- The daily run at 06:37 UTC selects all enrolled repositories.
+  A manual dispatch with `repository` set to `all` does the same.
+  The daily schedule continues during a manual rollout. Only these
+  all-repository runs request auto-merge on new offers. Before the
+  request, verify the offer URL, automation App, base, branch and
+  commit. The request includes the expected commit. Check the summary
+  for offers that still need a manual merge.
+
+Require the remote tag from `publishedRelease`. Its commit must match
+the newest tagged lock approval and appear in `approvedReturnShas`.
+Each stable version tag must point directly to a commit or use one
+annotated tag that points to a commit.
+If the workflow cannot fetch or list the Git tags or read
+`approvedLockShas` from the policy, it stops before checking any consumer.
+If a tag is missing or moved, check the authorization record and remote
+tags before retrying.
+
+The workflow checks the default branch against the registry. It checks
+the original and staged file contents, paths and modes. It rejects
+unstaged changes. The offer commit must have the reviewed tree and
+only the checked base as its parent. If Git converted bytes, compare
+the commit with the checkout and the consumer's `.gitattributes`. Resolve
+the mismatch separately. The summary counts files. A policy snapshot
+or a group of pin constants can change several lines in one file.
+Review the companion and exception details in the run summary.
+
+For each selected repository the workflow clones the default branch, rewrites
 only the `@<sha>` suffix of `uses:` references to this repository's actions
 (plus the `# vX.Y.Z` comment: a moved pin without a comment gains one, and a
 comment that is not a version stays; each comment keeps the exact gap its own
@@ -256,22 +283,43 @@ line already has, and a new one takes the gap the repository already uses),
 carries the reviewed companion files
 named in the policy through their mechanical rewrites, and opens one pull
 request per repository on the stable branch prefix `automation/repin-lock-`.
-The per-repository result is recorded in the run summary; any repository
-failure keeps the run red. Idempotency: a repository with no stale reference
-is skipped, and an open repin pull request for the same target is never
-duplicated. When the rewrite moves no pin, no permitted lock-pin change
-remains to reach the authorized release. The automation closes every open
-pull request whose head branch matches `automation/repin-lock-<short sha>`
-as superseded. The close comment names the release. The run summary records
-the count. Offers on any other branch are never touched. A closed repin
-pull request is final for that target, whoever closed it. A consumer close
-is a decline. The automation skips that repository with a summary row, and
-it never updates the branch underneath the closed pull request; a manual
-reopen can restore the offer. A
-repin branch without an open or closed pull request is a partially failed
-run; the next run reuses it only when its content matches the current repin
-exactly, opens the pull request from it, and never force-updates a branch
-that holds other work.
+Each repository gets a summary entry. A repository failure keeps the
+run red. No permitted change can also mean the repository has no lock
+references. Check the actual pins before recording adoption.
+
+For existing offers, check the repository, enrolled base and
+`automation/repin-lock-<short sha>` branch. An all-repository run can
+close superseded offers from the automation App when no change remains.
+Before each close, it checks the open PR again against the list.
+The live head must match the listed commit. The live base must still
+match the checkout. On a mismatch, the workflow stops closing offers
+for that repository. It continues with the remaining repositories,
+then fails the run.
+
+The checks and close are separate operations. If a concurrent change
+makes a closed offer useful again, a maintainer can reopen it.
+After each close, the workflow checks the same PR ID for a closed
+state. It records each confirmed number in the log and summary before
+it checks another PR.
+If a close is unconfirmed, check the PR history before retrying.
+
+The workflow prepares the PR body before it pushes. It can only create
+a missing branch. It never overwrites or deletes a branch. Before PR
+creation, it checks both remote commits again. After creation, it checks
+the URL, repository, App, base and head, including both commit IDs.
+If this readback fails, a single-repository run fails. An all-repository
+run records an unconfirmed offer and skips the auto-merge request.
+Check the URL and PR history. Review the PR and required checks against
+the current base before merge.
+
+If a push or PR request fails, find the planned branch ref and full
+commit ID in the log. Check the remote tip, ownership and PR history.
+Resolve any pending request before retrying. A retry can reuse a branch
+without a PR only if one commit on the checked default branch has the
+exact proposed tree. If the branch differs, leave it for owner review.
+If a single-repository run pushed a branch but did not open a PR, the
+daily run can reuse it. That new offer follows the daily auto-merge
+policy. Check the repository setting before the next scheduled run.
 
 An existing open repin pull request for the same target is not updated
 automatically. The offer keeps each repository's own comment spacing, so a
@@ -375,12 +423,9 @@ emits only that grammar. Dependabot cannot carry companion rewrites or
 release authorization: a pin to an unauthorized SHA fails closed as
 `unapproved-lock-ref`, and a companion repository that merges a
 Dependabot-only pin update leaves its offered commit incomplete. The central
-repin offer stays the complete update. When either merge answers the
-adoption first, the next run closes a superseded central offer; a
-Dependabot pull request is outside the automation branch filter, so the
-run never touches it. An orphan branch pushed before comment or spacing
-normalization may differ from current output. Delete that orphan once; the
-next run pushes a fresh branch.
+repin offer stays the complete update. After a complete approved update,
+the next all-repository run closes superseded central offers when no
+permitted change remains. It leaves Dependabot pull requests alone.
 
 A reviewed, expiring `repinExceptions` entry in
 `unity-enrollment-policy.json` protects one workflow file in one repository
@@ -404,7 +449,8 @@ one consumer file that derives its content from the pin, with one mechanical
 rewrite mode. `pin-lines` applies the same `uses:` pin rewrite to every line
 of the file. `pin-literal` replaces the pinned SHAs that this rewrite
 removes, as standalone tokens only, so a SHA embedded in a longer hex
-constant survives. The path may be under `.github/`. It must not name a
+constant survives. The rewrite refuses links in any parent directory
+of a companion. The path may be under `.github/`. It must not name a
 `.yml` or `.yaml` file there, whatever its case, because the `uses:` pin
 rewrite walks every lowercase-named one and two writers on one file would
 be two interpretations of one pin. The refusal is case-insensitive, so a
@@ -510,17 +556,18 @@ inside a `run: |` body is text, not structure, so a `uses:` line or a
 
 The workflow mints one installation token per run through the automation App
 (`BUILD_LOCK_APP_*` credentials). Both Apps are installed org-wide by
-operator decision; the token stays scoped to exactly the enrolled repository
-list with Contents write, Pull requests write, and Workflows write
+operator decision. The token covers only the selected repositories.
+It has Contents write, Pull requests write, and Workflows write
 (workflow-file edits are refused without that permission). The reader App
 never gains write. The automation never force-pushes, never edits a default
-branch, and never uses a PAT. Each offer it opens enables auto-merge, so
-GitHub merges only after the consumer's required checks and merge rules pass
-(decision on #266, 2026-09-09). The request happens once at offer creation;
-a later consumer disable is never undone. A refused request leaves the offer
-open, keeps the run green, and adds one summary row, so the gap stays
-operator-visible. The repository-level opt-out is the `Allow auto-merge`
-setting.
+branch, and never uses a PAT. An all-repository run requests auto-merge
+on each new offer. The workflow checks the offer identity and supplies
+the verified commit to [GitHub's auto-merge request](https://docs.github.com/en/graphql/reference/pulls#enablepullrequestautomergeinput).
+The consumer's checks and merge rules apply (#266).
+A later run never re-enables auto-merge on an existing offer. If
+GitHub does not confirm the exact PR number, check the warning and
+the PR before taking action. Auto-merge could already be enabled.
+The repository opt-out is the `Allow auto-merge` setting.
 
 ## Credential and App boundary
 

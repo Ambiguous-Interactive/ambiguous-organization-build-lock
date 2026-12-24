@@ -20,16 +20,15 @@ test("consumer repin keeps the run green when the pull request URL is unreadable
 
   const result = harness.run();
 
-  // A URL that matches no pull request leaves the offer open without an
-  // auto-merge request: the run stays green and the summary row keeps the
-  // gap operator-visible.
+  // A bad URL leaves the outcome unknown. Do not request auto-merge.
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /::warning::Ambiguous-Interactive\/dxmessaging: opened the repin offer but could not read its pull request URL/);
+  assert.match(result.stderr, /::warning::Ambiguous-Interactive\/dxmessaging: repin offer is unconfirmed/);
   const events = repinEventLog(harness);
   assert.equal(events.filter((event) => event.startsWith("prid ")).length, 0);
   assert.equal(events.filter((event) => event.startsWith("automerge")).length, 0);
   const summary = fs.readFileSync(harness.summaryPath, "utf8");
-  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| repin offer is open; auto-merge was not requested \(see the job log\) \|/);
+  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| repin offer is unconfirmed.*auto-merge was not requested/);
+  assert.doesNotMatch(summary + result.stderr, /is open|opened (the )?repin/);
 });
 
 
@@ -41,7 +40,7 @@ test("consumer repin pushes and opens a pull request when no branch exists", (t)
   assert.equal(result.status, 0, result.stderr);
   const events = repinEventLog(harness);
   assert.deepEqual(events.filter((event) => event.startsWith("create")), [
-    `create ${harness.branchName} Repin organization lock references to v1.14.0`
+    `create ${harness.branchName} ci: repin the build lock to v1.14.0`
   ]);
   const pushed = gitRun(
     harness.remotePath("dxmessaging"),
@@ -49,7 +48,7 @@ test("consumer repin pushes and opens a pull request when no branch exists", (t)
   );
   assert.match(pushed, new RegExp(`return-unity-license@${harness.releaseSha}`));
   const summary = fs.readFileSync(harness.summaryPath, "utf8");
-  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1.14.0` \(1 line\) \|/);
+  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1.14.0` \(1 file\) \|/);
 });
 
 
@@ -98,12 +97,12 @@ test("consumer repin names only the mutation it made in the pull request body", 
   );
   // The ref:-only offer names the ref: and nothing else.
   const refOnly = bodyFor("dxmessaging");
-  assert.match(refOnly, /A checkout `ref:` naming/);
-  assert.doesNotMatch(refOnly, /suffix of a `uses:` reference/);
+  assert.match(refOnly, /Update 1 policy checkout `ref:` entry/);
+  assert.doesNotMatch(refOnly, /Update 1 action `uses:` entry/);
   // The uses:-only offer names the `uses:` reference and nothing else.
   const usesOnly = bodyFor("unity-helpers");
-  assert.match(usesOnly, /suffix of a `uses:` reference/);
-  assert.doesNotMatch(usesOnly, /A checkout `ref:` naming/);
+  assert.match(usesOnly, /Update 1 action `uses:` entry/);
+  assert.doesNotMatch(usesOnly, /Update 1 policy checkout `ref:` entry/);
   // The moved ref: is the only change in its offer.
   const pushed = gitRun(
     harness.remotePath("dxmessaging"),
@@ -150,13 +149,13 @@ test("consumer repin commits companion artifacts and lists them in the pull requ
   );
   assert.match(pushedWorkflow, new RegExp(`return-unity-license@${harness.releaseSha}`));
   const summary = fs.readFileSync(harness.summaryPath, "utf8");
-  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1.14.0` \(3 lines\) \|/);
+  assert.match(summary, /\| `Ambiguous-Interactive\/dxmessaging` \| opened repin pull request to `v1.14.0` \(2 files\) \|/);
   const body = fs.readFileSync(
     path.join(harness.root, "pr-state", "dxmessaging", "last-body.md"),
     "utf8"
   );
-  assert.match(body, /Reviewed companion artifacts/);
-  assert.match(body, /- `docs\/ops\/pin-doc\.md` \(pin-lines\)/);
-  assert.match(body, /enables auto-merge on this pull request/);
+  assert.match(summary, /Reviewed files for Ambiguous-Interactive\/dxmessaging/);
+  assert.match(body, /Updated `docs\/ops\/pin-doc\.md` \(pin-lines\)/);
+  assert.match(body, /requests auto-merge once/);
   assert.doesNotMatch(body, /never merges itself/);
 });

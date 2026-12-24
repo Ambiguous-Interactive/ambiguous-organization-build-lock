@@ -30,6 +30,14 @@ description: Apply repository GitHub Actions safety policy. Use when editing wor
 - Validate JSON value types before extraction. Do not use `jq -e` to read a
   boolean that may validly be `false`; its truthiness exit status rejects that
   value. After an exact schema check, read typed booleans with `jq -r`.
+- Keep repin token scope and the consumer write loop on the same
+  reviewed selection. Read the full list before taking any action.
+  Bash ignores `errexit` in a function used as an `if` condition.
+  Guard each fallible operation, including those inside subshells.
+  Check staged paths, modes and contents against the rewrite report.
+  Inject failing producers and staging commands in
+  `test/consumer-repin-safety.test.js`. A branch name alone can match
+  a fork. Test offer identity in `test/consumer-repin-identity.test.js`.
 - Current-head checks and acquire-time revalidation are complementary.
 - Release association is not issue-completion proof. Automated release comments
   must describe linkage without claiming resolution, and must not apply a
