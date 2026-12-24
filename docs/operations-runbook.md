@@ -653,18 +653,29 @@ Windows services, gates and permissions to the runner administrator.
 For #425, the owner authorized read-only inspection on DAD-MACHINE
 and ELI-MACHINE. Use **Inspect the Windows runner completion hook** only on
 protected `main`. Supply the reviewed SHA and target. The owner account
-must dispatch the run and any rerun. Confirm the registration freeze.
-Keep registrations, group membership and labels fixed from dispatch
-through completion. Reconfirm that condition before any rerun.
-Defer the inspection during changes. A preflight cannot freeze the group.
+must start the run. Confirm the registration freeze. Keep registrations,
+group membership and labels fixed from dispatch through completion.
+Defer the inspection during changes. For a retry, use a fresh dispatch
+to check the current inventory. Never rerun the Windows job alone.
+A preflight cannot freeze the group.
 
 The hosted job checks the exact ref and confirmation before checkout.
-It checks the whole default organization group. It rejects unexpected
-Windows hosts, Windows labels on other hosts and unknown platforms.
-Only a Linux or macOS runner with its own platform label can share the
-group with the approved pair. The job requires that same group and all
+It checks the whole default organization group, including busy and
+offline members. The job requires that same group and all
 [requested labels](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/use-in-a-workflow).
-Use `Windows-pool` only when either approved host is acceptable.
+Verify the origin of every group named `Default`. Require one local
+default group. Check for a complete inventory, distinct runner names,
+printable ASCII labels and one consistent platform label on each member.
+
+- Every target requires `self-hosted`, `Windows` and `RAM-64GB`.
+- DAD also requires `DAD-MACHINE`. ELI also requires `fast`.
+  Only the requested runner can match all four labels.
+- Use `Windows-pool` only when either approved host is acceptable.
+  Every match for the three pool labels must be DAD or ELI.
+
+An unrelated Windows member can share the group only if it lacks at
+least one requested label. Stop if there are no matches or any other
+machine could receive the job.
 Normal [runner hooks](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts) can run on
 assignment before any workflow step. The first step checks the registered
 name and the computer name before checkout. The script checks them again

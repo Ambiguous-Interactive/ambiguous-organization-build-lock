@@ -96,14 +96,83 @@ test("watchdog preflight rejects unrelated hosts before publishing or selecting 
   ]);
 });
 
+test("inspection checks every Windows member against the full requested label set", () => {
+  const { targetLabels, preflightMessage } = require("../.github/dist/watchdog-runners.js");
+  const base = ["self-hosted", "Windows", "RAM-64GB"];
+  const member = (name, names) => ({
+    name, os: "Windows", labels: names.map((label) => ({ name: label }))
+  });
+  const eli = member("ELI-MACHINE", [...base, "fast"]);
+  const dad = member("DAD-MACHINE", [...base, "DAD-MACHINE"]);
+  let combinations = [[]];
+  for (const label of ["SELF-HOSTED", "ram-64gb", "FAST", "dad-machine"]) {
+    combinations = combinations.flatMap((names) => [names, [...names, label]]);
+  }
+  for (const names of combinations) {
+    const inPool = names.includes("SELF-HOSTED") && names.includes("ram-64gb");
+    const other = member("unrelated-runner-fixture", ["WINDOWS", ...names]);
+    // Busy and offline members can still take a job later.
+    other.status = "offline";
+    other.busy = true;
+    for (const [target, labels, alsoEligible] of [
+      ["DAD-MACHINE", [...base, "DAD-MACHINE"], inPool && names.includes("dad-machine")],
+      ["ELI-MACHINE", [...base, "fast"], inPool && names.includes("FAST")],
+      ["Windows-pool", base, inPool]
+    ]) {
+      const inventory = [other, dad, eli];
+      if (alsoEligible) {
+        assert.throws(() => targetLabels(target, inventory), (error) => {
+          assert.equal(preflightMessage(error),
+            "Cannot verify the approved runner set. The requested labels match a different runner.");
+          return true;
+        });
+      } else {
+        assert.deepEqual(targetLabels(target, inventory), labels);
+      }
+    }
+  }
+});
+
+test("inspection rejects ambiguous platform and label spellings", () => {
+  const { targetLabels, preflightMessage } = require("../.github/dist/watchdog-runners.js");
+  const host = (name, label) => ({
+    name, os: "windows", labels: ["Windows", "self-hosted", "RAM-64GB", label].map((item) => ({ name: item }))
+  });
+  const eli = host("ELI-MACHINE", "fast");
+  for (const other of [
+    host("other", "fa\u017ft"),
+    host("other", "fast\u200b"),
+    host("dad-machine", "DAD-MACHINE"),
+    host("other", "Linux"),
+    host("other", "macOS")
+  ]) {
+    assert.throws(() => targetLabels("ELI-MACHINE", [eli, other]), (error) => {
+      assert.doesNotMatch(preflightMessage(error), /other|dad-machine/);
+      return true;
+    });
+  }
+});
+
 test("the inspection guard never logs a runner group, API error or unexpected runner", async () => {
   const { preflight, preflightMessage } = require("../.github/dist/watchdog-runners.js");
   const {
     fs, jsonResponse, testAppPrivateKey, withEnvironment, withTempFile, withImmediateTimers, withMockedFetch
   } = require("./build-lock-support.js");
+  const otherGroup = {
+    "inherited sibling": { inherited: true },
+    "null sibling origin": { inherited: null },
+    "missing sibling origin": {},
+    "string sibling origin": { inherited: "false" },
+    "padded sibling": { name: " dEfAuLt ", inherited: false },
+    "unrelated group": { name: "other", default: false }
+  };
   const cases = {
     "service outage": "Could not read group members.",
-    "extra runner": "An unexpected Windows registration is in the group.",
+    "extra runner": "The requested labels match a different runner.",
+    "ineligible Windows": null,
+    "shared fast": "The requested labels match a different runner.",
+    "own fast": null,
+    "ambiguous fold": "A member has invalid labels.",
     "unmatched runner": "A member platform is missing.",
     "invalid labels": "A member has invalid labels.",
     "blank name": "A member record is incomplete.",
@@ -116,6 +185,12 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
     "other group": "The default group is not visible.",
     "inherited": "The default group has an unverified origin.",
     "missing origin": "The default group has an unverified origin.",
+    "inherited sibling": null,
+    "null sibling origin": "The default group has an unverified origin.",
+    "missing sibling origin": "The default group has an unverified origin.",
+    "string sibling origin": "The default group has an unverified origin.",
+    "padded sibling": "The group list is incomplete or inconsistent.",
+    "unrelated group": null,
     "not default": "The default group flag is absent or incorrect.",
     "ambiguous": "The default group name is ambiguous.",
     "duplicate runner": "The member list is incomplete or inconsistent.",
@@ -149,7 +224,8 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
       GITHUB_OUTPUT: file, BUILD_LOCK_READER_APP_ID: scenario === "invalid app id" ? "private-fixture" : "123",
       BUILD_LOCK_READER_APP_PRIVATE_KEY: scenario === "bad key" ? "private-fixture" : testAppPrivateKey,
       TARGET: scenario === "target invalid" ? "private-fixture" :
-        scenario === "ambiguous label" ? "ELI-MACHINE" : "Windows-pool"
+        ["ambiguous label", "own fast", "shared fast", "ambiguous fold"].includes(scenario)
+          ? "ELI-MACHINE" : "Windows-pool"
     }, () => withImmediateTimers(() => withMockedFetch(async (url, request) => {
       inventoryReads += 1;
       const { pathname, searchParams } = new URL(url);
@@ -171,6 +247,7 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
           id: 42, name: scenario === "other group" ? "other" : "Default", default: true, inherited: scenario === "inherited"
         }];
         if (scenario === "missing origin") delete groups[0].inherited;
+        if (otherGroup[scenario]) groups.push({ id: 43, name: "default", default: true, ...otherGroup[scenario] });
         if (scenario === "not default") groups[0].default = false;
         if (scenario === "ambiguous") groups.push({ ...groups[0], id: 47, name: "default" });
         if (scenario === "group id") groups.push({ ...groups[0], name: "other", default: false });
@@ -187,6 +264,16 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
       const runners = [{ id: 1, name: "ELI-MACHINE", os: "Windows", labels }];
       if (scenario === "fixed mixed group") runners.push({
         id: 2, name: "unrelated-runner-fixture", os: "linux", labels: [{ name: "Linux" }]
+      });
+      if (["own fast", "shared fast", "ambiguous fold"].includes(scenario)) {
+        const extra = [...labels];
+        if (scenario === "shared fast") extra.push({ name: "FAST" });
+        if (scenario === "ambiguous fold") extra.push({ name: "fa\u017ft" });
+        labels.push({ name: "fast" });
+        runners.push({ id: 2, name: "unrelated-runner-fixture", os: "windows", labels: extra });
+      }
+      if (scenario === "ineligible Windows") runners.push({
+        id: 2, name: "unrelated-runner-fixture", os: "Windows", labels: labels.slice(0, 2)
       });
       if (scenario === "extra runner") runners.push({ id: 2, name: "unrelated-runner-fixture", os: "Windows", labels });
       if (scenario === "duplicate name") runners.push({ ...runners[0], id: 2 });
@@ -211,16 +298,20 @@ test("the inspection guard never logs a runner group, API error or unexpected ru
     }, async (logs) => {
       if (expected === null) {
         await preflight();
-        assert.equal(fs.readFileSync(file, "utf8"), 'labels=["self-hosted","Windows","RAM-64GB"]\n');
+        const output = scenario === "own fast"
+          ? 'labels=["self-hosted","Windows","RAM-64GB","fast"]\n'
+          : 'labels=["self-hosted","Windows","RAM-64GB"]\n';
+        assert.equal(fs.readFileSync(file, "utf8"), output);
       } else {
         await assert.rejects(preflight, (error) => {
           assert.equal(preflightMessage(error), "Cannot verify the approved runner set. " + expected, scenario);
           return true;
-        });
+        }, scenario);
         assert.equal(fs.readFileSync(file, "utf8"), "");
       }
       if (["wrong ref", "invalid app id", "bad key"].includes(scenario)) assert.equal(inventoryReads, 0);
       if (scenario === "partial group") assert.equal(inventoryReads, 3);
+      if (otherGroup[scenario] && expected !== null) assert.equal(inventoryReads, 3, scenario);
       if (scenario === "partial runner") assert.equal(inventoryReads, 4);
       if (["group unauthorized", "member unauthorized", "expired token"].includes(scenario)) assert.equal(tokens, 2);
       if (expected === null) assert.equal(inventoryReads, scenario === "expired token" ? 6 : 4);
