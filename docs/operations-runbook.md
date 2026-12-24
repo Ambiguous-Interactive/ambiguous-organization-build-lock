@@ -807,38 +807,60 @@ sequence. The scanner hides numbers, comments and arbitrary strings.
 It keeps fixed names in recognized commands and file arguments.
 Treat that sequence as diagnostic evidence only. `unsupported`
 means the script was readable but the scan could not safely summarize it.
-This can include a valid multiline argument list or split expression.
+This can include a multiline argument list, split expression or bare
+`--` marker. The marker can turn apparent parameters into literal data.
 For a hook, `unavailable` means the tool could not read the permitted file.
-For a service account, it means the service query failed or returned no
-account. A partial report can still upload. Check each field separately.
-Service and runner accounts appear only as categories. Binary hashes
-identify files at fixed locations. They cannot prove which build ran
-during a past job.
+Fingerprints identify files at fixed locations. They cannot prove which
+build ran during a past job.
 
-The owner also approved a read-only search for the custom maintenance
-task. Check watchdog references first. Next, check runner or Docker
-maintenance tasks and other custom tasks with a matching schedule.
-The time filter covers 00:45 through 02:15 Pacific on Sundays from
-1 November through 20 December 2026. It checks daily, weekly and timed
-starts, including supported repetitions. The clock shows the first
-matching time on the most recent matching Sunday. An explicit reference
-can appear without a matching schedule. Unsupported triggers, longer
-calendar repetitions and random delays can make the inventory partial.
+The owner approved a private check of DockerRunnerWatchdog service
+and maintenance records on both hosts. Do not list tasks or query
+accounts, commands or task definitions.
 
-Identify a task locally by the SHA-256 digest of its exact UTF-8 task
-path and name. The report omits names, command lines and event messages.
-It gives account and action categories.
+- Compare UTC times with the affected jobs. Retain only operation and
+  outcome categories. Text labels can reflect a negative statement.
+  Never infer success, a gate holder or a cause from these labels.
+- The incident windows cover 00:45 through 02:15 Pacific on Sundays
+  from 1 November through 20 December 2026. Include both occurrences
+  of 01:00 on 1 November. Also check 01:45 through 02:30 Pacific on
+  28 November and 17 December.
+- Use the exact watchdog provider in the Application log. Limit the
+  System query to service control events for the two fixed spellings
+  of the watchdog service. Verify each provider and time again locally.
+  Read events directly, newest first, without rendering messages or
+  listing providers. Each query can read 513 events. Drop the last one
+  at that limit. For Application events, use up to eight consecutive
+  string fields of at most 8,192 characters each. Stop at the first
+  unsupported field. Mark an incomplete sample `partial`.
+- On DAD only, check `Microsoft-Windows-TaskScheduler/Operational` for
+  provider `Microsoft-Windows-TaskScheduler`. Limit the query to events
+  100 and 102 for `\DockerRunnerWatchdog\UnityPlatformModules`.
+  Select only `TaskName` from the event data. Recheck the channel,
+  provider, ID, name and time locally. Apply the same event limit.
+  `records.task` has a separate status. Each event contains UTC,
+  `maintenance` and either `started` or `finished`. A finish event alone
+  cannot establish success. Do not query task history on ELI.
+- Under `C:\ProgramData\DockerRunnerWatchdog`, check only the fixed log
+  names in `Get-WatchdogLogPaths`. Check `watchdog.jsonl` at the root
+  first. Allow writers and rotation. Stop at
+  12 readable files, 512 matching rows or the 45-second processing budget.
+  Inspect up to 20,000 lines in the last 2 MiB of each file.
+  Use complete UTF-8 lines with an explicit UTC offset or `Z`.
+  Skip unsupported times and incomplete records. Accept LF or CRLF
+  endings. Reject embedded controls and line separators, including
+  escapes in the JSON fields used for classification.
+- Compare SHA-256 fingerprints at the fixed hook, script and binary
+  locations. Do not follow paths from a file, setting or service.
+  On DAD only, also hash `Invoke-UnityHelpersMaintenance.ps1`,
+  `RunnerMaintenance.psm1` and `Ensure-UnityPlatformModules.ps1` in
+  the `maintenance` subdirectory. Omit unavailable files. Keep no
+  maintenance script text.
 
-Check the last and next run times and compare UTC start and completion
-events with the failed jobs. The search considers the first 1,000
-tasks. It reads at most 129 events per task for up to 12 candidates.
-The query uses the Sunday windows above. It also covers 01:45 through
-02:30 Pacific on 28 November and 17 December. Other dates cannot consume
-the event limit. Use explicit UTC bounds for the event query. The
-report includes both occurrences of the repeated hour on 1 November
-when matching records exist. `partial` indicates a limit or incomplete read.
-`unavailable` can mean a log is off, empty or inaccessible. A schedule
-match cannot establish that a task ran or held a mutex.
+A status of `observed` applies only to that event query. A limit,
+an incomplete read or a fixed file sample gives `partial`. A status of
+`unavailable` can mean no data, insufficient access or a failed query.
+An empty result cannot rule out maintenance. Do not change the service
+or bypass a failed hook based on these reports.
 
 ## Operator quick reference
 

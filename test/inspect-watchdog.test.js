@@ -20,8 +20,21 @@ test("the watchdog report encrypts a sanitized script without invoking it", (t) 
   verifyPowerShellFixture(t, "inspect-watchdog.ps1");
 });
 
-test("the schedule report limits task history and never exports raw data", (t) => {
+test("the service report bounds incident records and omits raw data", (t) => {
   verifyPowerShellFixture(t, "inspect-watchdog-schedule.ps1");
+});
+
+test("the event reader uses strict local queries without opening a live log in tests", () => {
+  const source = require("node:fs").readFileSync(
+    path.join(__dirname, "../tools/workflows/read-watchdog-schedule.ps1"), "utf8"
+  );
+  assert.doesNotMatch(source, /Get-WinEvent|Get-ScheduledTask|\.Message\b|\.FormatDescription\b|\.ToXml\b|\.Get(?:Log|Provider)Names\b/i);
+  assert.match(source, /EventLogQuery\]::new\(/);
+  assert.match(source, /PathType\]::LogName/);
+  assert.match(source, /\.ReverseDirection\s*=\s*\$true/);
+  assert.match(source, /\.TolerateQueryErrors\s*=\s*\$false/);
+  assert.match(source, /EventLogReader\]::new\(/);
+  assert.match(source, /EventLogPropertySelector\]::new\(\s*\[string\[\]\]@\("Event\/EventData\/Data\[@Name='TaskName'\]"\)\)/);
 });
 
 test("the documented expiry and pinned digest identify the same public certificate", () => {

@@ -1,394 +1,454 @@
-# Synthetic schedule data only. Do not read tasks or logs on this runner.
+# Synthetic events only. Do not read any real task, service or event log.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../tools/workflows/inspect-watchdog.ps1')
-function New-SampleTask($Name, $Start, $Days, $ArgsText = 'private command', $Folder = '\', $Class = 'Weekly') {
-    [pscustomobject]@{
-        TaskName = $Name
-        TaskPath = $Folder
-        State = 'Ready'
-        Settings = [pscustomobject]@{ Enabled = $true }
-        Principal = [pscustomobject]@{ UserId = 'private user' }
-        Triggers = @([pscustomobject]@{
-            CimClass = [pscustomobject]@{ CimClassName = "MSFT_Task$($Class)Trigger" }
-            DaysOfWeek = [uint16]$Days
-            Enabled = $true
-            StartBoundary = $Start
-            EndBoundary = $null
-            Repetition = [pscustomobject]@{ Interval = $null; Duration = $null }
-        })
-        Actions = @([pscustomobject]@{ Execute = 'C:\private\pwsh.exe'; Arguments = $ArgsText })
-    }
+
+$windows = @(Get-IncidentWindows)
+if ($windows.Count -ne 10 -or $windows[0].start -ne [datetimeoffset]'2026-12-20T08:45:00Z' -or
+    $windows[7].start -ne [datetimeoffset]'2026-11-01T07:45:00Z' -or
+    $windows[7].end -ne [datetimeoffset]'2026-11-01T10:16:00Z' -or
+    $windows[8].start -ne [datetimeoffset]'2026-11-28T09:45:00Z' -or
+    $windows[9].end -ne [datetimeoffset]'2026-12-17T10:31:00Z') {
+    throw 'Inspect only the ten incident windows, including both repeated hours.'
 }
-$boundary = '2026-12-20T09:00:00Z'
-$watchdog = New-SampleTask 'private maintenance' '2026-12-20T18:30:00Z' 2 '--secret 123456 DockerRunnerWatchdog'
-$sunday = New-SampleTask 'private Sunday' $boundary 9
-$daily = New-SampleTask 'private daily' '2026-12-20T10:15:00Z' 0 'secret' '\' 'Daily'
-$script:inputTasks = @(
-    $watchdog
-    $sunday
-    $daily
-    New-SampleTask 'private weekday' $boundary 2
-    New-SampleTask 'private afternoon' '2026-12-20T22:00:00Z' 1
-    New-SampleTask 'private windows' $boundary 1 'secret' '\Microsoft\Windows\'
-    New-SampleTask 'private invalid' '2026-12-20T09:00:00Z secret' 1
+
+# Keep both entry points synthetic even if the implementation regresses.
+function Get-WinEvent { throw 'Do not use the event cmdlet.' }
+$script:deny = $false
+$script:failAt = 0
+$script:when = '2026-12-20T09:01:02.321Z'
+function New-Event($Channel, $Provider, $When, $Fields, $Id = 1) {
+    $row = [pscustomobject]@{
+        LogName = $Channel
+        ProviderName = $Provider
+        TimeCreated = ([datetimeoffset]$When).LocalDateTime
+        Id = $Id
+        Properties = @($Fields | ForEach-Object { [pscustomobject]@{ Value = $_ } })
+        Rendered = $false
+        Disposed = 0
+    }
+    $row | Add-Member ScriptProperty Message { $this.Rendered = $true; throw 'private message' }
+    $row | Add-Member ScriptMethod FormatDescription { $this.Rendered = $true; throw 'private description' }
+    $row | Add-Member ScriptMethod Dispose { $this.Disposed++ }
+    $row
+}
+$script:application = @(
+    foreach ($time in '2026-11-01T08:00:00Z', '2026-11-01T09:00:00Z', '2026-12-17T10:30:59.999Z',
+        '2026-12-17T10:31:00Z', '2026-11-01T07:44:59Z', '2026-12-21T09:00:00Z') {
+        New-Event Application DockerRunnerWatchdog $time @('maintenance started', 'private ##[error]123')
+    }
+    New-Event Application DockerRunnerWatchdog $when @('gate sharing violation private')
+    New-Event Application DockerRunnerWatchdogExtra $when @('gate timed out')
+    New-Event Security DockerRunnerWatchdog $when @('gate timed out')
 )
-$script:reads = @()
-$script:queries = @()
-function Get-ScheduledTask { $script:inputTasks }
-function Get-ScheduledTaskInfo($InputObject) {
-    $script:reads += $InputObject.TaskName
-    if ($InputObject.TaskName -eq 'private daily') { throw 'private task unavailable' }
-    [pscustomobject]@{
-        LastRunTime = [datetime]'2026-12-20T09:00:00Z'
-        NextRunTime = [datetime]'2026-12-27T09:00:00Z'
-        LastTaskResult = 0
-    }
-}
-$script:history = @()
-function Convert-WinEventTime($Value) {
-    # Get-WinEvent converts each bound to text, parses it in local time,
-    # then writes the UTC result to the query with millisecond precision.
-    $utc = [datetime]::Parse($Value.ToString(), [Globalization.CultureInfo]::CurrentCulture).ToUniversalTime()
-    $ticks = $utc.Ticks - ($utc.Ticks % [timespan]::TicksPerMillisecond)
-    return [datetime]::new($ticks, [DateTimeKind]::Utc)
-}
-
-function Get-WinEvent([hashtable[]]$FilterHashtable, $MaxEvents) {
-    $script:queries += ,$FilterHashtable
-    if ($MaxEvents -ne 129) { throw 'Wrong event budget.' }
-    $taskName = $FilterHashtable[0].TaskName
-    if ($script:history.Count) {
-        $bounds = foreach ($selector in $FilterHashtable) {
-            @{
-                StartTime = Convert-WinEventTime $selector.StartTime
-                EndTime = Convert-WinEventTime $selector.EndTime
-            }
-        }
-        # Match any selector before applying the per-task row limit.
-        $sent = 0
-        foreach ($instant in $script:history) {
-            if (!$bounds.Where({ $instant -ge $_.StartTime -and $instant -le $_.EndTime }, 'First').Count) {
-                continue
-            }
-            [pscustomobject]@{
-                ProviderName = 'Microsoft-Windows-TaskScheduler'
-                Id = 100
-                TimeCreated = $instant.ToLocalTime()
-                Properties = @([pscustomobject]@{ Value = $taskName })
-            }
-            if (++$sent -eq $MaxEvents) { return }
-        }
-        return
-    }
-    foreach ($id in 100, 102, 999) {
-        [pscustomobject]@{
-            ProviderName = 'Microsoft-Windows-TaskScheduler'
-            Id = $id
-            TimeCreated = [datetime]'2026-12-20T09:03:04Z'
-            Properties = @([pscustomobject]@{ Value = $taskName })
-            Message = 'private-log'
-        }
-    }
-    [pscustomobject]@{
-        ProviderName = 'Microsoft-Windows-TaskScheduler'
-        Id = 100
-        TimeCreated = [datetime]'2026-12-20T09:40:00Z'
-        Properties = @([pscustomobject]@{ Value = 'private other task' })
-    }
-    [pscustomobject]@{
-        ProviderName = 'Microsoft-Windows-TaskScheduler'
-        Id = 100
-        TimeCreated = [datetime]'2026-12-23T09:00:00Z'
-        Properties = @([pscustomobject]@{ Value = $taskName })
-    }
-}
-$report = Get-MaintenanceReport
-$json = $report | ConvertTo-Json -Compress -Depth 6
-if ($json -match 'private|123456|secret|command|##|\\Microsoft|powershell\.exe') { throw 'Sensitive task data escaped.' }
-if ($report.items.Count -ne 3 -or $script:reads.Count -ne 3 -or $script:queries.Count -ne 3) {
-    throw 'Unexpected task scope.'
-}
-if (($script:reads -join ',') -cne 'private maintenance,private Sunday,private daily') { throw 'Read a different task.' }
-$sundays = '2026-11-01', '2026-11-08', '2026-11-15', '2026-11-22', '2026-11-29',
-    '2026-12-06', '2026-12-13', '2026-12-20'
-$otherDates = '2026-11-28', '2026-12-17'
-foreach ($selectors in $script:queries) {
-    $remaining = @($sundays + $otherDates)
-    foreach ($query in $selectors) {
-        if ($query.LogName -cne 'Microsoft-Windows-TaskScheduler/Operational' -or
-            $query.ProviderName -cne 'Microsoft-Windows-TaskScheduler' -or
-            ($query.Id -join ',') -cne '100,102' -or
-            $query.TaskName -cne $selectors[0].TaskName -or
-            $query.TaskName -cnotin '\private maintenance', '\private Sunday', '\private daily' -or
-            $query.StartTime -isnot [string] -or $query.EndTime -isnot [string]) { throw 'Wrong task history scope.' }
-        $date = $query.StartTime.Substring(0, 10)
-        if ($date -notin $remaining) { throw 'Unexpected or repeated query date.' }
-        $remaining = $remaining.Where({ $_ -ne $date })
-        $first, $until = if ($date -in $otherDates) { '09:45', '10:31' }
-            elseif ($date -eq '2026-11-01') { '07:45', '10:16' }
-            else { '08:45', '10:16' }
-        if ($query.StartTime -cne "$($date)T$($first):00.0000000Z" -or
-            $query.EndTime -cne "$($date)T$($until):00.0000000Z") {
-            throw 'Incorrect UTC limits on a task history query.'
-        }
-    }
-    if ($remaining.Count) { throw 'Skipped an incident date.' }
-}
-if ($report.items[0].match -cne 'watchdog' -or $report.items[1].match -cne 'schedule' -or
-    $report.items[0].id -cnotmatch '\A[0-9a-f]{64}\z' -or
-    $report.items[0].id -ceq $report.items[1].id -or
-    $report.items[0].result -cne 'success' -or $report.items[2].result -cne 'unknown' -or
-    $report.items[0].events.Count -ne 2 -or $json -match '09:40:00') { throw 'Unexpected task evidence.' }
-
-# A busy Wednesday must not crowd out either 01:00 hour on November 1.
-# Keep the last tick of the window but reject its exclusive end.
-$script:inputTasks = @($sunday)
-$script:queries = @()
-$wanted = @(
-    '2026-12-20T10:15:59.9999999Z',
-    '2026-12-20T09:51:00Z', '2026-12-20T09:07:00Z', '2026-12-20T09:00:00Z',
-    '2026-12-17T10:15:00Z', '2026-11-28T10:15:00Z', '2026-11-01T09:00:00Z', '2026-11-01T08:00:00Z'
-) | ForEach-Object { ([datetimeoffset]$_).UtcDateTime }
-$end = ([datetimeoffset]'2026-12-20T10:16:00Z').UtcDateTime
-$script:history = @(([datetimeoffset]'2026-12-23T09:00:00Z').UtcDateTime) * 130 + @($end) + $wanted
-$originalZone = $env:TZ
-try {
-    if ($IsLinux) {
-        $env:TZ = 'America/Los_Angeles'
-        [TimeZoneInfo]::ClearCachedData()
-        if ($end.ToLocalTime().Hour -ne 2) { throw 'Expected Pacific time in the event fixture.' }
-    }
-    $report = Get-MaintenanceReport
-} finally {
-    if ($IsLinux) {
-        $env:TZ = $originalZone
-        [TimeZoneInfo]::ClearCachedData()
-    }
-}
-$expected = $wanted | ForEach-Object { "100 $($_.ToString('o'))" }
-if ($script:queries.Count -ne 1 -or $report.items[0].history -cne 'observed' -or
-    ($report.items[0].events -join ',') -cne ($expected -join ',')) { throw 'Incorrect incident times or limits.' }
-
-$script:history = @($wanted[0]) * 100 + @($wanted[-1]) * 30
-$report = Get-MaintenanceReport
-if ($report.items[0].events.Count -ne 129 -or $report.items[0].history -cne 'partial') {
-    throw 'The task history limit must apply across all incident windows.'
-}
-$script:history = @()
-
-# Only the enabled, explicitly named maintenance task qualifies in this folder.
-$script:inputTasks = @(
-    New-SampleTask 'Docker Prune' '2026-12-20T22:00:00Z' 1 'secret' '\Microsoft\Windows\Docker\'
-    New-SampleTask 'private windows' $boundary 1 'secret' '\Microsoft\Windows\Docker\'
-    New-SampleTask 'Runner Cleanup' $boundary 1 'secret' '\Microsoft\Windows\Docker\'
-    New-SampleTask 'Docker Restart' $boundary 1 'secret' '\Microsoft\Windows\Docker\'
+$script:system = @(
+    New-Event System 'Service Control Manager' $when @('DockerRunnerWatchdog', 'running') 7036
+    New-Event System 'Service Control Manager' $when @('Docker Runner Watchdog', 'private') 7031
+    New-Event System 'Service Control Manager' $when @('other service', 'DockerRunnerWatchdog') 7036
+    New-Event System 'Service Control Manager' $when @('DockerRunnerWatchdog extra', 'running') 7036
+    New-Event System 'Service Control Manager' $when @('DockerRunnerWatchdog', 'running') 999
+    New-Event System 'wrong provider' $when @('DockerRunnerWatchdog', 'private') 7034
 )
-$script:inputTasks[2].State = 'Disabled'
-$script:inputTasks[3].Settings.Enabled = $false
-$script:reads = @()
-$script:queries = @()
-$report = Get-MaintenanceReport
-if ($report.status -cne 'observed' -or $report.items.Count -ne 1 -or
-    $report.items[0].match -cne 'runner-maintenance' -or $script:reads.Count -ne 1 -or
-    $script:queries.Count -ne 1 -or $script:queries[0][0].TaskName -cne '\Microsoft\Windows\Docker\Docker Prune' -or
-    ($report | ConvertTo-Json -Compress -Depth 6) -match 'private|secret|command|Microsoft|Docker Prune') {
-    throw 'Incorrect maintenance scope or privacy in a Microsoft task folder.'
+$script:taskProvider = 'Microsoft-Windows-TaskScheduler'
+$script:taskChannel = "$taskProvider/Operational"
+$script:taskName = '\DockerRunnerWatchdog\UnityPlatformModules'
+$script:taskReads = 0
+function New-WatchdogTaskSelector {
+    $script:selector = [pscustomobject]@{ Disposed = 0 }
+    $script:selector | Add-Member ScriptMethod Dispose { $this.Disposed++ }
+    $script:selector
 }
-
-function Get-ScheduledTask { throw 'private access error' }
-if ((Get-MaintenanceReport).status -cne 'unavailable') { throw 'An inaccessible inventory is unknown.' }
-
-# A failure, noisy module or untrusted task name must not expand the query.
-function Get-ScheduledTask {
+function New-TaskEvent($Name, $Id = 100, $Time = $when, $Provider = $taskProvider, $Channel = $taskChannel) {
+    $row = New-Event $Channel $Provider $Time @() $Id
+    $row | Add-Member -Force ScriptProperty Properties { $this.Rendered = $true; throw 'private fields' }
+    $row | Add-Member ScriptMethod ToXml { $this.Rendered = $true; throw 'private XML' }
+    $row | Add-Member NoteProperty Names @($Name)
+    $row | Add-Member ScriptMethod GetPropertyValues {
+        param($Selector)
+        if (![object]::ReferenceEquals($Selector, $script:selector) -or $Selector.Disposed) { throw 'Wrong selector.' }
+        return ,$this.Names
+    }
+    $row
+}
+$script:task = @(
+    New-TaskEvent $taskName 100 '2026-11-01T08:00:00Z'
+    New-TaskEvent $taskName 102 '2026-11-01T09:00:00Z'
+    New-TaskEvent $taskName 101
+    New-TaskEvent $taskName '0100'
+    New-TaskEvent $taskName 100 '2026-12-20T10:16:00Z'
+    New-TaskEvent $taskName 100 $when "$taskProvider extra"
+    New-TaskEvent $taskName 102 $when $taskProvider 'System'
+    New-TaskEvent "$taskName extra"
+    New-TaskEvent $taskName.ToLowerInvariant()
+)
+function Open-WatchdogEventReader([string]$Query) {
     Write-Warning 'private warning'
-    Write-Information 'private information' -InformationAction Continue
-    $script:inputTasks
+    Write-Information 'private info' -InformationAction Continue
+    if ($script:deny) { throw 'private denial' }
+    $script:query = [xml]$Query
+    $items = $script:application
+    if ($script:query.QueryList.Query.Path -ceq 'System') { $items = $script:system }
+    if ($script:query.QueryList.Query.Path -ceq $taskChannel) {
+        $script:taskReads++
+        $items = $script:task
+    }
+    $script:reader = [pscustomobject]@{
+        Items = @(foreach ($item in $items) { $item.PSObject.Copy() })
+        Calls = 0
+        FailAt = $script:failAt
+        BatchSize = 64
+        Disposed = 0
+    }
+    $script:reader | Add-Member ScriptMethod ReadEvent {
+        $this.Calls++
+        if ($this.Calls -eq $this.FailAt) { throw 'private read error' }
+        if ($this.BatchSize -ne 1 -or $this.Calls -gt 513) { throw 'unbounded read' }
+        if ($this.Calls -le $this.Items.Count) { return $this.Items[$this.Calls - 1] }
+    }
+    $script:reader | Add-Member ScriptMethod Dispose { $this.Disposed++ }
+    $script:reader
 }
-$script:inputTasks = @(
-    New-SampleTask 'DockerRunnerWatchdog' '2026-07-03T12:30:00Z' 2
-    New-SampleTask 'private [wildcard]*' $boundary 1
-    New-SampleTask 'private disabled' $boundary 1
-    New-SampleTask 'private disabled task' $boundary 1
-    New-SampleTask 'private injection' '2019-04-01T01:30:00-08:00' 1
-    New-SampleTask "private x' or TaskName='x" $boundary 1
-)
-$script:inputTasks[2].Triggers[0].Enabled = $false
-$script:inputTasks[3].State = 'Disabled'
-$script:reads = @()
-$script:queries = @()
-$all = @(Get-MaintenanceReport *>&1)
-if ($all.Count -ne 1 -or $all[0] -isnot [hashtable]) { throw 'A scheduler stream escaped.' }
-$report = $all[0]
-if ($script:queries.Count -ne 2 -or $script:reads.Count -ne 4 -or
-    $report.items[1].history -cne 'unavailable' -or $report.items[3].history -cne 'unavailable') {
-    throw 'Unsafe or disabled task read.'
-}
-if ($report.items[2].clocks[0].pacific -cne '01:30') { throw 'Incorrect time conversion.' }
-if ($report.items[0].action -cne 'powershell' -or $report.items[0].principal -cne 'custom') { throw 'Unknown task owner class.' }
-$script:inputTasks = @(1..20 | ForEach-Object { New-SampleTask "private $_" $boundary 1 })
-$script:reads = @()
-$script:queries = @()
-$report = Get-MaintenanceReport
-if ($report.items.Count -ne 12 -or $report.status -cne 'partial' -or $script:reads.Count -ne 12) {
-    throw 'The task report exceeded its read limit.'
-}
-
-$script:inputTasks += @(
-    New-SampleTask 'DockerRunnerWatchdog' $boundary 1
-    New-SampleTask 'Docker Prune' '2026-12-20T22:00:00Z' 1
-)
-$script:inputTasks[-2].State = 'Disabled'
-$script:inputTasks[-2].Principal.UserId = 'NT AUTHORITY\SYSTEM'
-$script:inputTasks[-1].Principal.UserId = 'SYSTEM'
-$script:reads = @()
-$report = Get-MaintenanceReport
-if ($report.status -cne 'partial' -or $report.items.Count -ne 12 -or $script:reads.Count -ne 12 -or
-    $report.items[0].match -cne 'watchdog' -or $report.items[0].active -ne $false -or
-    $report.items[1].match -cne 'runner-maintenance' -or $report.items[1].active -ne $true -or
-    $report.items[0].principal -cne 'system' -or $report.items[1].principal -cne 'system') {
-    throw 'The report must prefer watchdog and runner details over a time match.'
-}
-
-# A task with a literal offset can cross the date boundary. Sunday in
-# the configured zone can be Saturday in Pacific time.
-$script:inputTasks = @(
-    New-SampleTask 'private wrong day' '2020-01-01T00:00:00-09:00' 2
-    New-SampleTask 'private right day' '2020-01-01T23:00:00-10:00' 64
-    New-SampleTask 'private Saturday' '2020-01-01T23:00:00-10:00' 1
-    New-SampleTask 'private late' '2020-01-01T02:16:00-08:00' 1
-)
-$script:reads = @()
-$report = Get-MaintenanceReport
-if ($report.items.Count -ne 1 -or $script:reads[0] -cne 'private right day' -or
-    $report.items[0].clocks[0].pacific -cne '01:00') { throw 'Incorrect Pacific day.' }
-
-# Use the first matching start on the most recent incident Sunday.
-$weekly = New-SampleTask 'private weekly' '2026-12-20T00:30:00-08:00' 1
-$weekly.Triggers[0].Repetition.Interval = 'PT30M'
-$weekly.Triggers[0].Repetition.Duration = 'PT2H'
-$timed = New-SampleTask 'private timed' '2026-10-01T09:00:00Z' 0 'secret' '\' 'Time'
-$timed.Triggers[0].Repetition = [pscustomobject]@{ Interval = 'PT24H' }
-$script:inputTasks = @($weekly, $timed)
-$script:reads = @()
-$script:queries = @()
-$report = Get-MaintenanceReport
-if ($report.status -cne 'observed' -or $report.items.Count -ne 2 -or
-    $script:reads.Count -ne 2 -or $script:queries.Count -ne 2 -or
-    $report.items[0].clocks[0].pattern -cne 'weekly' -or $report.items[1].clocks[0].pattern -cne 'time' -or
-    $report.items[0].clocks[0].pacific -cne '01:00' -or $report.items[1].clocks[0].pacific -cne '01:00') {
-    throw 'Missed a repeating task in the incident window.'
-}
-
-$script:inputTasks = @(
-    New-SampleTask 'private future' '2026-12-27T09:00:00Z' 1
-    New-SampleTask 'private expired' '2025-01-01T09:00:00Z' 1
-    New-SampleTask 'private no Sunday' '2026-12-21T09:00:00Z' 1
-    New-SampleTask 'private early' '2026-12-20T08:44:59Z' 1
-    New-SampleTask 'private lead' '2026-12-20T08:45:00Z' 1
-    New-SampleTask 'private fall back' '2026-11-01T08:30:00Z' 1
-    New-SampleTask 'private one time' '2026-12-21T09:00:00Z' 0 'secret' '\' 'Time'
-)
-$script:inputTasks[1].Triggers[0].EndBoundary = '2026-10-31T09:00:00Z'
-$script:inputTasks[5].Triggers[0].EndBoundary = '2026-11-01T08:31:00Z'
-$script:reads = @()
-$script:queries = @()
-$report = Get-MaintenanceReport
-if ($report.status -cne 'observed' -or $report.items.Count -ne 2 -or
-    ($script:reads -join ',') -cne 'private lead,private fall back' -or $script:queries.Count -ne 2 -or
-    $report.items[1].clocks[0].pacific -cne '01:30') { throw 'Incorrect incident boundaries.' }
-
-$weekly.Triggers[0].Repetition.Duration = 'PT10M'
-$timed.Triggers[0].Repetition = [pscustomobject]@{ Interval = 'PT24H'; Duration = 'P2D' }
-$script:inputTasks = @($weekly, $timed)
-$script:reads = @()
-$script:queries = @()
-$report = Get-MaintenanceReport
-if ($report.status -cne 'observed' -or $report.items.Count -or $script:reads.Count -or $script:queries.Count) {
-    throw 'Read a task outside its repetition duration.'
-}
-$weekly.Triggers[0].Repetition.Duration = 'PT2H'
-$weekly.Triggers[0].EndBoundary = '2026-12-20T09:00:00Z'
-$timed.Triggers[0].Enabled = $false
-$report = Get-MaintenanceReport
-if ($report.status -cne 'observed' -or $report.items.Count -or $script:reads.Count -or $script:queries.Count) {
-    throw 'Read a disabled task or a repetition at the end boundary.'
-}
-
-# A local schedule uses the offset for the incident date. Keep the
-# configured weekday even when the incident crosses a date boundary.
-$local = ([datetimeoffset]$boundary).LocalDateTime
-$summer = $local.AddMonths(-5).ToString('yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
-$localTask = New-SampleTask 'private local' $summer (1 -shl [int]$local.DayOfWeek)
-$localTask.Triggers[0].PSObject.Properties.Remove('Repetition')
-$localTask.Triggers[0].PSObject.Properties.Remove('EndBoundary')
-$localTask.Triggers[0].CimClass = $null
-$localTask.Triggers[0] | Add-Member -NotePropertyName CimSystemProperties -NotePropertyValue @{
-    ClassName = 'MSFT_TaskWeeklyTrigger'
-}
-$cross = New-SampleTask 'private midnight' '2026-12-19T23:30:00-08:00' 64
-$cross.Triggers[0].Repetition = @{ Interval = 'PT90M'; Duration = 'PT90M' }
-$disabled = New-SampleTask 'private settings' $boundary 1
-$disabled.Settings.Enabled = $false
-$script:inputTasks = @($localTask, $cross, $disabled)
-$report = Get-MaintenanceReport
-if ($report.status -cne 'observed' -or $report.items.Count -ne 2 -or
-    ($script:reads -join ',') -cne 'private local,private midnight' -or
-    $report.items[0].clocks[0].pacific -cne '01:00' -or $report.items[1].clocks[0].pacific -cne '01:00') {
-    throw 'Incorrect local clock, day shift or enabled state.'
-}
-
-# Unknown patterns must not hide a second valid trigger or escape the report.
-$script:reads = @()
-$script:queries = @()
-$broken = New-SampleTask 'private unsupported' $boundary 1 'private' '\' 'Monthly'
-$badEnd = New-SampleTask 'private bad end' $boundary 1
-$badEnd.Triggers[0].EndBoundary = 'private invalid'
-$tooLong = New-SampleTask 'private unbounded' $boundary 1
-$tooLong.Triggers[0].Repetition.Interval = 'PT1M'
-$delayed = New-SampleTask 'private delayed' $boundary 1
-$delayed.Triggers[0] | Add-Member -NotePropertyName RandomDelay -NotePropertyValue 'PT2H'
-$biweekly = New-SampleTask 'private biweekly' $boundary 1
-$biweekly.Triggers[0] | Add-Member -NotePropertyName WeeksInterval -NotePropertyValue ([uint16]2)
-foreach ($unknown in $broken, $badEnd, $tooLong, $delayed, $biweekly) {
-    $script:inputTasks = @($unknown)
-    $report = Get-MaintenanceReport
-    if ($report.status -cne 'partial' -or $report.items.Count -or $script:reads.Count -or $script:queries.Count) {
-        throw 'An unassessed schedule must yield partial status without detail queries.'
+function Assert-Disposed([int]$Reads, [int]$Returned) {
+    if ($script:reader.Disposed -ne 1 -or $script:reader.Calls -ne $Reads) { throw 'Reader leak or extra read.' }
+    for ($i = 0; $i -lt $script:reader.Items.Count; $i++) {
+        $item = $script:reader.Items[$i]
+        if ($item.Rendered -or $item.Disposed -ne [int]($i -lt $Returned)) { throw 'Rendered or leaked an event.' }
     }
 }
-$malformed = New-SampleTask 'private malformed' $boundary 1
-$malformed.Triggers[0].Repetition.Interval = 'PT0S private'
-$malformed.Triggers += $sunday.Triggers
-$script:inputTasks = @($broken, $malformed)
-$report = Get-MaintenanceReport
-if ($report.status -cne 'partial' -or $report.items.Count -ne 1 -or $script:reads.Count -ne 1 -or
-    $script:reads[0] -cne 'private malformed' -or $report.items[0].clocks.Count -ne 1 -or
-    ($report | ConvertTo-Json -Compress -Depth 6) -match 'private|PT0S|secret|command|##') {
-    throw 'Misreported unassessed schedules.'
+
+# XPath 1.0 compares numbers. Substitute UTC milliseconds for the two
+# exact Windows time literals. Evaluate the remaining selector unchanged.
+function Assert-Selection($XPath, $Time, $Provider, $Id, $Service, $Expected, $Task = 'other') {
+    $xml = [xml]@"
+<Event><System><Provider Name="$Provider"/><EventID>$Id</EventID><TimeCreated SystemTime="$Time"/></System>
+<EventData><Data Name="param1">$Service</Data><Data Name="param2">DockerRunnerWatchdog</Data>
+<Data Name="TaskName">$Task</Data></EventData></Event>
+"@
+    if (($null -ne $xml.SelectSingleNode($XPath)) -ne $Expected) { throw 'Unexpected event query match.' }
+}
+function Assert-Query($Channel) {
+    $selectors = $script:query.SelectNodes('/QueryList/Query/Select')
+    if ($script:query.QueryList.Query.Path -cne $Channel -or $selectors.Count -ne $windows.Count) {
+        throw 'Expected a single fixed channel and one selector per window.'
+    }
+    for ($i = 0; $i -lt $windows.Count; $i++) {
+        $window = $windows[$i]
+        $start = $window.start.ToUnixTimeMilliseconds()
+        $end = $window.end.ToUnixTimeMilliseconds()
+        $xpath = $selectors[$i].InnerText
+        foreach ($bound in $window.start, $window.end) {
+            $stamp = $bound.UtcDateTime.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+            if (!$xpath.Contains("'$stamp'")) { throw 'Use the exact UTC time bounds.' }
+            $xpath = $xpath.Replace("'$stamp'", [string]$bound.ToUnixTimeMilliseconds())
+        }
+        if ($selectors[$i].Path -cne $Channel) { throw 'Wrong selector path.' }
+        if ($Channel -ceq $taskChannel) {
+            Assert-Selection $xpath ($start - 1) $taskProvider 100 'other' $false $taskName
+            Assert-Selection $xpath $start $taskProvider 100 'other' $true $taskName
+            Assert-Selection $xpath ($end - 1) $taskProvider 102 'other' $true $taskName
+            Assert-Selection $xpath $end $taskProvider 102 'other' $false $taskName
+            Assert-Selection $xpath $start "$taskProvider extra" 100 'other' $false $taskName
+            Assert-Selection $xpath $start $taskProvider 101 'other' $false $taskName
+            Assert-Selection $xpath $start $taskProvider 100 $taskName $false "$taskName extra"
+            continue
+        }
+        $provider = if ($Channel -eq 'System') { 'Service Control Manager' } else { 'DockerRunnerWatchdog' }
+        Assert-Selection $xpath ($start - 1) $provider 7036 DockerRunnerWatchdog $false
+        Assert-Selection $xpath $start $provider 7036 DockerRunnerWatchdog $true
+        Assert-Selection $xpath ($end - 1) $provider 7036 DockerRunnerWatchdog $true
+        Assert-Selection $xpath $end $provider 7036 DockerRunnerWatchdog $false
+        Assert-Selection $xpath $start "$provider extra" 7036 DockerRunnerWatchdog $false
+        if ($Channel -eq 'System') {
+            foreach ($id in 7000, 7023, 7031, 7034, 7036) {
+                Assert-Selection $xpath $start $provider $id 'Docker Runner Watchdog' $true
+                Assert-Selection $xpath $start $provider $id DockerRunnerWatchdog $true
+                Assert-Selection $xpath $start $provider $id 'other service' $false
+            }
+            Assert-Selection $xpath $start $provider 999 DockerRunnerWatchdog $false
+        } else {
+            Assert-Selection $xpath $start $provider 1 'unrelated' $true
+        }
+    }
 }
 
-$script:inputTasks = @($disabled) * 1000 + @($watchdog)
-$script:reads = @()
-$script:queries = @()
-$report = Get-MaintenanceReport
-if ($report.status -cne 'partial' -or $report.items.Count -or $script:reads.Count -or $script:queries.Count) {
-    throw 'Read past the first 1000 tasks.'
+$all = @(Get-ServiceHistory Application $windows *>&1)
+if ($all.Count -ne 1 -or $all[0].status -cne 'observed' -or $all[0].events.Count -ne 4 -or
+    $all[0].events[3].outcome -cne 'sharing' -or $all[0].events[0].utc -ceq $all[0].events[1].utc) {
+    throw 'Check the exact application log and provider. Preserve both occurrences of 01:00.'
+}
+Assert-Disposed 10 9
+Assert-Query Application
+$all = @(Get-ServiceHistory System $windows *>&1)
+if ($all.Count -ne 1 -or $all[0].status -cne 'observed' -or $all[0].events.Count -ne 2 -or
+    $all[0].events[0].operation -cne 'service' -or $all[0].events[0].outcome -cne 'running' -or
+    $all[0].events[1].outcome -cne 'failed') {
+    throw 'Require the exact service field. Never render event messages.'
+}
+Assert-Disposed 7 6
+Assert-Query System
+$originalSystem = $script:system
+$script:system = @(
+    New-Event System 'Service Control Manager' $when @() 7036
+    New-Event System 'Service Control Manager' $when @('DockerRunnerWatchdog', 'stopped') 7036
+)
+$sample = Get-ServiceHistory System $windows
+if ($sample.status -cne 'partial' -or $sample.events.Count -ne 1 -or $sample.events[0].outcome -cne 'stopped') {
+    throw 'A missing service field is not proof of complete history.'
+}
+Assert-Disposed 3 2
+$script:system = $originalSystem
+
+$original = $script:application
+$script:application = @(foreach ($i in 1..514) {
+    New-Event Application DockerRunnerWatchdog $when @('Runner gate timed out')
+})
+$script:application[512] | Add-Member -Force ScriptProperty LogName { $this.Rendered = $true; throw 'sentinel' }
+$capped = Get-ServiceHistory Application $windows
+if ($capped.status -cne 'partial' -or $capped.events.Count -ne 512) { throw 'Discard the sentinel row.' }
+Assert-Disposed 513 513
+$script:application[0] | Add-Member -Force ScriptProperty Properties { throw 'private payload error' }
+$sample = Get-ServiceHistory Application $windows
+if ($sample.status -cne 'partial' -or $sample.events.Count -ne 511) {
+    throw 'A malformed event must count toward the read limit.'
+}
+Assert-Disposed 513 513
+
+foreach ($fields in @(
+    ,(@('gate acquired') + @('private') * 7 + 'denied')
+    ,@('gate acquired', ('x' * 8193 + 'denied'))
+    ,@('gate acquired', ('x' * 8193), 'denied')
+    ,@('gate acquired timed', ('x' * 8193), 'out')
+)) {
+    $script:application = @(New-Event Application DockerRunnerWatchdog $when $fields)
+    $sample = Get-ServiceHistory Application $windows
+    if ($sample.status -cne 'partial' -or $sample.events.Count -ne 1 -or $sample.events[0].outcome -cne 'acquired') {
+        throw 'Report truncation and do not combine labels across gaps.'
+    }
+    Assert-Disposed 2 1
+}
+$script:application = @(New-Event Application DockerRunnerWatchdog $when @())
+$sample = Get-ServiceHistory Application $windows
+if ($sample.status -cne 'partial' -or $sample.events.Count) { throw 'Missing payload must not imply coverage.' }
+Assert-Disposed 2 1
+$script:application = @(New-Event Application DockerRunnerWatchdog $when (@('x' * 8192) + @('private') * 6 + 'gate acquired'))
+$sample = Get-ServiceHistory Application $windows
+if ($sample.status -cne 'observed' -or $sample.events.Count -ne 1) { throw 'Accept an exact field limit.' }
+Assert-Disposed 2 1
+$script:application = @()
+$sample = Get-ServiceHistory Application $windows
+if ($sample.status -cne 'unavailable' -or $sample.events.Count) { throw 'Do not infer absence from empty history.' }
+Assert-Disposed 1 0
+$script:application = @(New-Event Application DockerRunnerWatchdog $when @('gate acquired'))
+$script:failAt = 2
+$sample = @(Get-ServiceHistory Application $windows *>&1)
+if ($sample.Count -ne 1 -or $sample[0].status -cne 'partial' -or $sample[0].events.Count -ne 1) {
+    throw 'Keep earlier rows but mark a failed read partial.'
+}
+Assert-Disposed 2 1
+$script:failAt = 1
+$sample = @(Get-ServiceHistory Application $windows *>&1)
+if ($sample.Count -ne 1 -or $sample[0].status -cne 'unavailable' -or $sample[0].events.Count) {
+    throw 'A failed first read cannot establish coverage.'
+}
+Assert-Disposed 1 0
+$script:failAt = 0
+$script:application = $original
+$script:deny = $true
+$denied = @(Get-ServiceHistory Application $windows *>&1)
+if ($denied.Count -ne 1 -or $denied[0].status -cne 'unavailable' -or $denied[0].events.Count) {
+    throw 'Do not infer absence from an event query failure.'
 }
 
-$script:inputTasks = @($watchdog, $sunday)
-function Get-CurrentRunnerClass { 'network-service' }
+# Synthetic text and JSON records. No source field can supply a result label.
+foreach ($pair in @(
+    ,@('2026-12-20T09:01:02.321Z gate acquired private', 'gate', 'acquired')
+    ,@('[2026-12-20 01:01:02.321 -08:00] [INF] maintenance deferred private', 'maintenance', 'deferred')
+    ,@('2026-12-20T09:01:02.321+00:00 post-job System.UnauthorizedAccessException', 'completion', 'denied')
+    ,@('2026-12-20T09:01:02.321Z maintenance gate held 0x80070020', 'gate', 'sharing')
+    ,@('2026-12-20T09:01:02.321Z Waiting for runner to become idle', 'idle', 'waiting')
+    ,@('2026-12-20T09:01:02.321Z maintenance mutex timed out', 'gate', 'timeout')
+    ,@('{"time":"2026-12-20T09:01:02.321Z","operation":"prune","message":"started","account":"gate timeout"}', 'cleanup', 'started')
+    ,@('{"@t":"2026-12-20T09:01:02.321Z","@mt":"Pre-job gate released","cmd":"private denied"}', 'gate', 'released')
+    ,@('{"timestamp":"2026-12-20T09:01:02.321Z","message":"pre-job IOException"}', 'startup', 'io')
+)) {
+    $entry = Convert-WatchdogLine $pair[0] $windows
+    if ($entry.Count -ne 3 -or $entry.utc -cne '2026-12-20T09:01:02.3210000Z' -or
+        $entry.operation -cne $pair[1] -or $entry.outcome -cne $pair[2]) {
+        throw 'Expected a UTC instant and two fixed labels.'
+    }
+}
+foreach ($text in '2026-12-20T10:16:00Z gate acquired', '2026-12-20T09:00:00Z private mundane text',
+    '2026-12-20T09:00:00Z investigate client aggregate',
+    '2026-12-17T01:44:59-08:00 gate acquired') {
+    if ($null -ne (Convert-WatchdogLine $text $windows)) { throw 'Unrelated record.' }
+}
+foreach ($bad in '2026-12-20T09:00:00 gate timed out', '2026-12-20T09:00:00Zextra maintenance started',
+    'private 2026-12-20T09:00:00Z gate released', '2026-11-31T09:00:00Z gate released', '2026-12-20T09:00:00-00:00 gate',
+    '{"time":"2026-12-20T09:00:00Z","time":"2026-12-20T09:00:00Z","event":"gate"}',
+    '{"time":"2026-12-20T09:00:00Z","message":"private\r2026-12-21T09:00:00Z maintenance started"}',
+    '{"time":"2026-12-20T09:00:00Z","operation":"private\u0000gate","status":"started"}',
+    '{"time":"2026-12-20T09:00:00Z","@m":"private\u2028maintenance started"}',
+    '{"message":"gate","account":"2026-12-20T09:00:00Z"}', '{"time":"2026-12-20T09:00:00Z","message":"gate"',
+    ('2026-12-20T09:00:00Z gate timed out' + 'x' * 8192)) {
+    $rejected = $false
+    try { $null = Convert-WatchdogLine $bad $windows } catch { $rejected = $true }
+    if (!$rejected) { throw 'Malformed or ambiguous records must signal incomplete coverage.' }
+}
+
+$root = [IO.Directory]::CreateTempSubdirectory('history-fixture-').FullName
+try {
+    $log = Join-Path $root 'service.log'
+    $nl = [char]10
+    $line = '2026-12-20T09:01:02Z Gate released private' + $nl
+    [IO.File]::WriteAllText($log, $line + '2026-12-20T09:02:00Z maintenance started')
+    $writer = [IO.File]::Open($log, 'Open', 'Write', 'ReadWrite, Delete')
+    try {
+        $live = Open-InspectionFile $log 2MB -LiveLog
+        try {
+            if ($live.CanWrite) { throw 'Never request write access to a live file.' }
+            [IO.File]::Move($log, "$log.1")
+        } finally { $live.Dispose() }
+        [IO.File]::Move("$log.1", $log)
+        $sample = Read-WatchdogTail $log $windows
+        if ($sample.status -cne 'partial' -or $sample.events.Count -ne 1 -or $sample.events[0].outcome -cne 'released') {
+            throw 'Ignore incomplete trailing records without blocking the writer.'
+        }
+    } finally { $writer.Dispose() }
+    foreach ($separator in [char]13, [char]0, [char]11, [char]12, [char]0x85, [char]0x2028, [char]0x2029) {
+        $split = '2026-12-20T09:00:00Z private' + $separator + '2026-12-21T09:00:00Z maintenance started'
+        [IO.File]::WriteAllText($log, $split + $nl + $line)
+        $sample = Read-WatchdogTail $log $windows
+        if ($sample.status -cne 'partial' -or $sample.events.Count -ne 1 -or $sample.events[0].outcome -cne 'released') {
+            throw 'Do not attribute the second record to the first timestamp.'
+        }
+    }
+    $crlf = '2026-12-20T09:00:00Z maintenance started' + [char]13 + $nl
+    [IO.File]::WriteAllText($log, $crlf + $crlf.Replace([string]$nl, [string][char]13 + $nl))
+    $sample = Read-WatchdogTail $log $windows
+    if ($sample.status -cne 'partial' -or $sample.events.Count -ne 1) { throw 'Remove only one CR before LF.' }
+    [IO.File]::WriteAllText($log, ('x' * 2MB) + $line + 'private invalid' + $nl + $line)
+    $sample = Read-WatchdogTail $log $windows
+    if ($sample.status -cne 'partial' -or $sample.events.Count -ne 1) { throw 'Discard the cut record at the front.' }
+    [IO.File]::WriteAllText($log, $line * 513)
+    $sample = Read-WatchdogTail $log $windows
+    if ($sample.status -cne 'partial' -or $sample.events.Count -ne 512) { throw 'Bound each file result.' }
+    $expired = [pscustomobject]@{ Elapsed = [timespan]::FromSeconds(45) }
+    $sample = Read-WatchdogTail $log $windows $expired
+    if ($sample.status -cne 'partial' -or $sample.events.Count) { throw 'Stop parsing at the total budget.' }
+    $link = Join-Path $root 'maintenance.log'
+    $null = New-Item -ItemType HardLink -Path $link -Target $log
+    $refused = $false
+    try { $null = Read-WatchdogTail $link $windows } catch { $refused = $true }
+    if (!$refused) { throw 'Do not follow a hard link into another file.' }
+} finally {
+    [IO.Directory]::Delete($root, $true)
+}
+
+$script:logs = [Collections.Generic.List[string]]::new()
+$script:hashes = [Collections.Generic.List[string]]::new()
+$script:disabled = $false
+$script:available = $false
+$script:maintenance = @{
+    'maintenance-invoke' = @('Invoke-UnityHelpersMaintenance.ps1', 'b')
+    'maintenance-module' = @('RunnerMaintenance.psm1', 'c')
+    'maintenance-platform' = @('Ensure-UnityPlatformModules.ps1', 'd')
+}
+function Read-WatchdogTail($Path, $Windows, $Clock) {
+    $script:logs.Add($Path)
+    Write-Warning 'private warning'
+    if (!$script:available -and $Path -cne 'C:\ProgramData\DockerRunnerWatchdog\logs\watchdog-20261220.log') { throw 'private missing' }
+    $row = Convert-WatchdogLine '2026-12-20T09:01:02Z maintenance started private' $Windows
+    @{ status = 'observed'; events = @($row) }
+}
 function Read-CompletionScript { throw 'private missing file' }
-function Get-WatchdogBinaryHash { throw 'private missing binary' }
-function Get-CimInstance { throw 'private service account' }
-$all = @(Get-WatchdogReport *>&1)
-if ($all.Count -ne 1 -or $all[0] -isnot [hashtable]) { throw 'A host stream escaped.' }
-$assembled = $all[0]
-if ($assembled.runnerAccount -cne 'network-service' -or $assembled.serviceAccount -cne 'unavailable' -or
-    $assembled.hook -cne 'unavailable' -or $assembled.binaries.Count -ne 0 -or
-    $assembled.maintenance.items.Count -ne 2 -or $assembled.maintenance.items[0].events.Count -ne 2) {
-    throw 'One partial query suppressed independent evidence.'
+function Get-WatchdogBinaryHash($Path) {
+    $script:hashes.Add($Path)
+    if ($Path -ceq 'C:\ProgramData\DockerRunnerWatchdog\hooks\pre-job.ps1') { return 'a' * 64 }
+    foreach ($file in $script:maintenance.Values) {
+        if ($Path -ceq "C:\ProgramData\DockerRunnerWatchdog\maintenance\$($file[0])") { return $file[1] * 64 }
+    }
+    throw 'private missing binary'
 }
-$assembled.machine = 'ELI-MACHINE'
-$export = $assembled | ConvertTo-Json -Depth 6 -Compress -WarningAction Stop
-if ($export -match 'private|secret|command|123456|##') { throw 'Unexpected host data.' }
+function Get-ScheduledTask { $script:disabled = $true }
+function Get-CimInstance { $script:disabled = $true }
+function Get-CurrentRunnerClass { $script:disabled = $true }
+$script:deny = $false
+$runner = $env:RUNNER_NAME
+try {
+    $env:RUNNER_NAME = 'ELI-MACHINE'
+    $all = @(Get-WatchdogReport *>&1)
+    $null = Get-ServiceHistory Task $windows
+} finally { $env:RUNNER_NAME = $runner }
+if ($all.Count -ne 1 -or $all[0] -isnot [hashtable]) { throw 'A host stream escaped.' }
+$report = $all[0]
+if ($report.records.ContainsKey('task') -or $script:taskReads -or $script:hashes -match '\\maintenance\\') {
+    throw 'Do not query the task or open maintenance files on ELI.'
+}
+if ($script:disabled -or $report.Count -ne 4 -or $report.hook -cne 'unavailable' -or $report.fingerprints.Count -ne 1 -or
+    $report.fingerprints[0].id -cne 'startup' -or $report.records.application.events.Count -ne 4 -or
+    $report.records.system.events.Count -ne 2 -or $report.records.files.events.Count -ne 1) {
+    throw 'Limit the report to independently available timing, labels, hook and file evidence.'
+}
+if (($report | ConvertTo-Json -Depth 6 -Compress -WarningAction Stop) -match 'private|secret|account|##|cmd|123456|C:\\') {
+    throw 'Raw host data escaped the allowlist.'
+}
+if (!$script:logs.Count -or $script:logs.Count -gt 1200 -or $script:hashes.Count -gt 24) { throw 'Bound all paths.' }
+foreach ($file in $script:logs) {
+    if ($file -cnotmatch '\AC:\\ProgramData\\DockerRunnerWatchdog\\(?:logs?\\)?(?:watchdog|DockerRunnerWatchdog|maintenance|service|events|watchdog-service)(?:-?2026(?:11|12)\d\d|-2026-(?:11|12)-\d\d)?\.(log|jsonl|ndjson)(?:\.1)?\z') {
+        throw 'Read only fixed watchdog log names.'
+    }
+}
+$script:available = $true
+$script:logs.Clear()
+$stopped = Get-WatchdogLogs $windows $expired
+if ($script:logs.Count -or $stopped.status -cne 'unavailable') { throw 'Stop opening logs at the total budget.' }
+$files = Get-WatchdogLogs $windows
+if ($script:logs.Count -ne 12 -or $files.events.Count -ne 12 -or $files.status -cne 'partial') {
+    throw 'Limit all log reads together. Never claim full coverage.'
+}
+$first = 'C:\ProgramData\DockerRunnerWatchdog\watchdog.jsonl'
+if ($script:logs[0] -cne $first -or @(Get-WatchdogLogPaths $windows | Where-Object { $_ -ceq $first }).Count -ne 1) {
+    throw 'Check the fixed root JSON log first and only once.'
+}
+$script:hashes.Clear()
+try {
+    $env:RUNNER_NAME = 'DAD-MACHINE'
+    $all = @(Get-WatchdogReport *>&1)
+    if ($all.Count -ne 1 -or $script:disabled -or $all[0].fingerprints.Count -ne 4 -or $script:hashes.Count -ne 22) {
+        throw 'Check only the three additional maintenance files on DAD.'
+    }
+    foreach ($id in $script:maintenance.Keys) {
+        $expected = $script:maintenance[$id][1] * 64
+        $found = @($all[0].fingerprints | Where-Object { $_.id -ceq $id -and $_.sha256 -ceq $expected })
+        if ($found.Count -ne 1) { throw 'Missing maintenance fingerprint.' }
+    }
+    if ($script:taskReads -ne 1 -or $all[0].records.Count -ne 4 -or
+        ($all[0] | ConvertTo-Json -Depth 6 -Compress -WarningAction Stop) -match 'private|account|TaskName|UnityPlatformModules|C:\\') {
+        throw 'Keep only the fixed task timing and file labels.'
+    }
+    $history = $all[0].records.task
+    if ($history.Count -ne 2 -or $history.status -cne 'observed' -or $history.events.Count -ne 2 -or
+        $history.events[0].utc -cne '2026-11-01T08:00:00.0000000Z' -or $history.events[0].outcome -cne 'started' -or
+        $history.events[1].utc -cne '2026-11-01T09:00:00.0000000Z' -or $history.events[1].outcome -cne 'finished') {
+        throw 'Verify task name, channel, provider, IDs and the UTC window again after reading.'
+    }
+    foreach ($row in $history.events) {
+        if ($row.Count -ne 3 -or $row.operation -cne 'maintenance') { throw 'Unexpected task fields.' }
+    }
+    Assert-Query $taskChannel
+    Assert-Disposed 10 9
+    if ($script:selector.Disposed -ne 1) { throw 'Dispose the task selector.' }
+    $script:task = @(New-TaskEvent @($taskName, 'private'))
+    $sample = Get-ServiceHistory Task $windows
+    if ($sample.status -cne 'partial' -or $sample.events.Count) { throw 'Refuse ambiguous task names.' }
+    Assert-Disposed 2 1
+    $script:task = @(New-TaskEvent $taskName) * 514
+    $sample = Get-ServiceHistory Task $windows
+    if ($sample.status -cne 'partial' -or $sample.events.Count -ne 512) { throw 'Bound the task sample.' }
+    Assert-Disposed 513 513
+    $script:deny = $true
+    $denied = @(Get-ServiceHistory Task $windows *>&1)
+    if ($denied.Count -ne 1 -or $denied[0].status -cne 'unavailable' -or $denied[0].events.Count) {
+        throw 'Denied task history cannot establish coverage.'
+    }
+} finally { $env:RUNNER_NAME = $runner }

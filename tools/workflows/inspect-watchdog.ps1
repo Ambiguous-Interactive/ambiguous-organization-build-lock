@@ -3,6 +3,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'read-watchdog-schedule.ps1')
+. (Join-Path $PSScriptRoot 'read-watchdog-records.ps1')
 
 function Assert-RegularPath([string]$Path) {
     $parent = [IO.Path]::GetDirectoryName($Path)
@@ -68,7 +69,7 @@ public static class WatchdogInspection {
             string.Equals(name.ToString(), full, StringComparison.OrdinalIgnoreCase);
     }
 
-    public static SafeFileHandle OpenWithoutReparse(string path) {
+    public static SafeFileHandle OpenWithoutReparse(string path, bool liveLog = false) {
         const uint FILE_TRAVERSE = 0x20, FILE_READ_ATTRIBUTES = 0x80, FILE_READ_DATA = 1, SYNCHRONIZE = 0x100000;
         const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
         const uint OBJ_CASE_INSENSITIVE = 0x40, OBJ_DONT_REPARSE = 0x1000;
@@ -100,7 +101,8 @@ public static class WatchdogInspection {
             attributes.ObjectName = Marshal.AllocHGlobal(Marshal.SizeOf<UnicodeString>());
             Marshal.StructureToPtr(name, attributes.ObjectName, false);
             uint status = NtOpenFile(out var file, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                ref attributes, out _, FileShare.Read, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+                ref attributes, out _, liveLog ? FileShare.ReadWrite | FileShare.Delete : FileShare.Read,
+                FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
             if (status == 0 && !file.IsInvalid) return file;
             file?.Dispose();
             if (status == STATUS_REPARSE_POINT_ENCOUNTERED) return null;
@@ -120,13 +122,13 @@ function Test-InspectionHandle([IO.FileStream]$File, [string]$Path) {
     return !(Get-Item -LiteralPath $Path -Force).LinkType
 }
 
-function Open-InspectionFile([string]$Path, [long]$Limit) {
+function Open-InspectionFile([string]$Path, [long]$Limit, [switch]$LiveLog) {
     if (![IO.Path]::IsPathFullyQualified($Path) -or [IO.Path]::GetFullPath($Path) -cne $Path) {
         throw 'Invalid path.'
     }
     if ($IsWindows) {
         Initialize-InspectionType
-        $handle = [WatchdogInspection]::OpenWithoutReparse($Path)
+        $handle = [WatchdogInspection]::OpenWithoutReparse($Path, $LiveLog.IsPresent)
         if ($null -eq $handle) { throw 'Linked file or directory.' }
         try {
             $file = [IO.FileStream]::new($handle, [IO.FileAccess]::Read)
@@ -137,7 +139,7 @@ function Open-InspectionFile([string]$Path, [long]$Limit) {
     } else {
         # Only synthetic fixtures run outside Windows.
         Assert-RegularPath $Path
-        $file = [IO.File]::OpenRead($Path)
+        $file = if ($LiveLog) { [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete') } else { [IO.File]::OpenRead($Path) }
     }
     try {
         if (!(Test-InspectionHandle $file $Path)) { throw 'Unexpected file identity.' }
@@ -215,11 +217,11 @@ function Get-RedactedScript([byte[]]$Bytes) {
     # Match unquoted syntax in context. Never allow numeric values. A PIN
     # can look like a timeout. Emit dictionary constants, never token text.
     $syntax = Get-CanonicalWords @'
-( ) [ ] { } @{} @{ @( & | || && . , ; : :: = ! + - / * += ++ -- -eq -ne -gt -ge -lt -le -not -and -or -in -match
+( ) [ ] { } @{} @{ @( & | || && . , ; : :: = ! + - / * += ++ -eq -ne -gt -ge -lt -le -not -and -or -in -match
 $LASTEXITCODE $true $false $null $args $PSScriptRoot $ErrorActionPreference $env:RUNNER_NAME $env:GITHUB_JOB $env:GITHUB_RUN_ID
 '@
     $parameters = Get-CanonicalWords @'
--FilePath -ArgumentList -Wait -PassThru -NoNewWindow -Seconds -Milliseconds -ErrorAction -Path -LiteralPath -Force
+-FilePath -ArgumentList -Wait -PassThru -NoNewWindow -Seconds -Milliseconds -ErrorAction -Path -LiteralPath -Force -EA
 '@
     $options = Get-CanonicalWords @'
 --config --state-root --timeout --timeout-seconds
@@ -231,16 +233,17 @@ if elseif else switch try catch finally throw break continue return exit while d
 Write-Host Write-Output Write-Warning Write-Error
 '@
     $launchers = Get-CanonicalWords 'DockerRunnerWatchdog dotnet pwsh.exe powershell.exe'
-    $cmdlets = Get-CanonicalWords 'Start-Process Start-Sleep Join-Path Test-Path New-Object Out-Null Get-Process'
+    $cmdlets = Get-CanonicalWords 'Start-Process Start-Sleep Join-Path Test-Path New-Object Out-Null Get-Process Remove-Item Set-Content New-Item Clear-Content'
     $types = Get-CanonicalWords @'
 [System.Threading.Mutex] [Threading.Mutex] [Mutex] [System.Threading.Semaphore] [Threading.Semaphore]
 [System.Threading.SemaphoreSlim] [Threading.SemaphoreSlim] [System.Threading.AbandonedMutexException] [Threading.AbandonedMutexException]
 [System.TimeSpan] [TimeSpan] [System.Diagnostics.Stopwatch] [Diagnostics.Stopwatch] [System.DateTime] [DateTime]
-[System.IO.File] [IO.File] [System.IO.FileMode] [IO.FileMode] [System.IO.FileShare] [IO.FileShare]
+[System.IO.File] [IO.File] [System.IO.FileMode] [IO.FileMode] [System.IO.FileShare] [IO.FileShare] [System.IO.FileAccess] [IO.FileAccess]
+[System.IO.IOException] [IO.IOException] [System.UnauthorizedAccessException] [UnauthorizedAccessException]
 '@
     $members = Get-CanonicalWords @'
 WaitOne WaitAny Wait Release ReleaseMutex Dispose CreateMutex new OpenExisting TryOpenExisting FromSeconds FromMinutes FromMilliseconds
-StartNew Stop ElapsedMilliseconds ExitCode ToString Open CreateNew ReadWrite None
+StartNew Stop ElapsedMilliseconds ExitCode ToString Open CreateNew ReadWrite None OpenOrCreate Delete WriteAllText
 '@
     $verbs = Get-CanonicalWords @'
 post-job post-job.ps1 job-completed runner-completed complete completion complete-job job-complete hook completed pre-job post-job-hook
@@ -252,6 +255,11 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
 , = += + - * / % ! . :: ? : -not -and -or -xor -band -bor -bxor -bnot -shl -shr -as -is -isnot -join -f
 -eq -ne -gt -ge -lt -le -in -notin -contains -notcontains -like -notlike -match -notmatch -replace -split
 '@
+    $fileArguments = Get-CanonicalWords @'
+[IO.FileMode] [System.IO.FileMode] [IO.FileAccess] [System.IO.FileAccess] [IO.FileShare] [System.IO.FileShare]
+'@
+    $actions = Get-CanonicalWords 'Stop Continue SilentlyContinue Ignore'
+    $openDepth = -1
     $aliases = @{}
     $pairs = @{ '(' = ')'; '@(' = ')'; '[' = ']'; '{' = '}'; '@{' = '}' }
     $expected = [Collections.Generic.Stack[string]]::new()
@@ -283,6 +291,11 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
                 throw 'Unsupported hook text.'
             }
             continue
+        }
+        # A bare -- ends parameter binding. Later flags can be path or
+        # content values. Reject ambiguous dashes but keep --long-options.
+        if (!$token.Groups['quoted'].Success -and ($token.Value -eq '--' -or $token.Value -match '[\u2013-\u2015]')) {
+            throw 'Unsupported hook text.'
         }
         # A stop-parsing marker can turn the rest of the line into data.
         # Include the two preceding characters if the scanner split it.
@@ -342,8 +355,13 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
         $filePosition = ($commandStart -and !$quote) -or $previous -in '&', 'dotnet' -or
             ($process -and $previous -eq '-FilePath')
         $expressionStart = $commandStart -or $previous -in 'exit', 'throw', 'catch'
+        if (!$quote -and $value -eq '(' -and $previous -eq 'Open') { $openDepth = $expected.Count }
+        if ($expected.Count -lt $openDepth) { $openDepth = -1 }
         $adjacent = $token.Index -eq $lastEnd
         $lastEnd = $token.Index + $token.Length
+        # A suffix on a variable or string can look like a flag.
+        $argument = $token.Index -gt 0 -and $source[$token.Index - 1] -match '[ \t]' -and
+            ($lastEnd -eq $source.Length -or $source[$lastEnd] -match '[ \t\r\n;|&)}]')
         # A variable or other suffix can extend a partial filename.
         if ($filePosition -and ($lastEnd -eq $source.Length -or $source[$lastEnd] -match '[ \t\r\n;|&)}]') -and
             $value -match '(?:\A|[\\/])(DockerRunnerWatchdog\.(?:exe|dll))\z') {
@@ -358,8 +376,12 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
             $label = $aliases[$value]
         } elseif ($expectVerb -and $verbs.ContainsKey($value)) {
             $label = $verbs[$value]
-        } elseif ($flags -and $flags.ContainsKey($value)) {
+        } elseif ($flags -and $argument -and $flags.ContainsKey($value)) {
             $label = $flags[$value]
+        } elseif ($flags -and $argument -and $previous -in '-ErrorAction', '-EA' -and $actions.ContainsKey($value)) {
+            $label = $actions[$value]
+        } elseif ($openDepth -eq $expected.Count -and $previous -eq ',' -and $fileArguments.ContainsKey($value)) {
+            $label = $fileArguments[$value]
         } elseif ($expressionStart -and $token.Groups['type'].Success -and $types.ContainsKey($value)) {
             $label = $types[$value]
         } elseif ($adjacent -and $expectMember -and $members.ContainsKey($value)) {
@@ -434,60 +456,51 @@ function Assert-Inspection([string]$Target, [string]$Runner, [string]$Machine, [
     $null = Protect-HookReport $Recipient @{ check = 'recipient' }
 }
 
-function Get-AccountClass([string]$Account) {
-    switch ($Account) {
-        'S-1-5-18'        { return 'system' }
-        'LocalSystem'     { return 'system' }
-        'SYSTEM'          { return 'system' }
-        'NT AUTHORITY\SYSTEM' { return 'system' }
-        'S-1-5-19'        { return 'local-service' }
-        'NT AUTHORITY\LocalService' { return 'local-service' }
-        'NT AUTHORITY\LOCAL SERVICE' { return 'local-service' }
-        'S-1-5-20'        { return 'network-service' }
-        'NT AUTHORITY\NetworkService' { return 'network-service' }
-        'NT AUTHORITY\NETWORK SERVICE' { return 'network-service' }
-        ''                { return 'unavailable' }
-        default           { return 'custom' }
-    }
-}
-
-function Get-CurrentRunnerClass {
-    return Get-AccountClass ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
-}
-
 function Get-WatchdogReport {
     $report = @{
         machine = $env:RUNNER_NAME
-        runnerAccount = Get-CurrentRunnerClass
-        serviceAccount = 'unavailable'
         hook = 'unavailable'
-        binaries = @()
-        maintenance = Get-MaintenanceReport
+        fingerprints = @()
+        records = Get-WatchdogRecords
     }
     try {
         $report.hook = Read-CompletionScript 'C:\ProgramData\DockerRunnerWatchdog\hooks\post-job.ps1'
     } catch {
-        # Keep the other evidence. Local exceptions may contain source or account data.
+        # Local exceptions can include private data.
     }
-    try {
-        $service = Get-CimInstance -ClassName Win32_Service -Filter "Name = 'DockerRunnerWatchdog'" -OperationTimeoutSec 10
-        if ($service) { $report.serviceAccount = Get-AccountClass $service.StartName }
-    } catch {
-        # The runner can lack service query rights.
+    # Never follow service arguments, settings or paths from a record.
+    $known = @{
+        startup = 'hooks\pre-job.ps1'
+        service = 'service.ps1'
+        watchdog = 'DockerRunnerWatchdog.ps1'
+        maintenance = 'maintenance.ps1'
+        cleanup = 'cleanup.ps1'
+        'service-script' = 'scripts\service.ps1'
+        'maintenance-script' = 'scripts\maintenance.ps1'
     }
-
-    # Use fixed names only. Never follow a command, path or argument from
-    # the service or the script. Do not load the binary or return its bytes.
-    foreach ($directory in 'C:\ProgramData\DockerRunnerWatchdog', 'C:\Program Files\DockerRunnerWatchdog') {
+    if ('DAD-MACHINE'.Equals($report.machine)) {
+        $known['maintenance-invoke'] = 'maintenance\Invoke-UnityHelpersMaintenance.ps1'
+        $known['maintenance-module'] = 'maintenance\RunnerMaintenance.psm1'
+        $known['maintenance-platform'] = 'maintenance\Ensure-UnityPlatformModules.ps1'
+    }
+    $root = 'C:\ProgramData\DockerRunnerWatchdog'
+    foreach ($id in $known.Keys) {
+        try {
+            $hash = Get-WatchdogBinaryHash "$root\$($known[$id])"
+            $report.fingerprints += @{ id = $id; sha256 = $hash }
+        } catch { }
+    }
+    foreach ($location in 'data', 'program') {
+        $directory = if ($location -eq 'data') { $root } else { 'C:\Program Files\DockerRunnerWatchdog' }
         foreach ($child in '', 'bin\', 'app\') {
             foreach ($suffix in 'exe', 'dll') {
                 $path = "$directory\$child" + "DockerRunnerWatchdog.$suffix"
                 try {
                     $hash = Get-WatchdogBinaryHash $path
-                    $report.binaries += @{ path = $path; sha256 = $hash }
-                } catch {
-                    continue
-                }
+                    $subfolder = if ($child) { $child.TrimEnd('\') } else { 'root' }
+                    $id = "$location-$subfolder-$suffix"
+                    $report.fingerprints += @{ id = $id; sha256 = $hash }
+                } catch { }
             }
         }
     }

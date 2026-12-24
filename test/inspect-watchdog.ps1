@@ -42,6 +42,23 @@ throw 'The hook ran'
         $parsed.script -notmatch 'exit.*LASTEXITCODE') {
         throw 'The summary lost the watchdog invocation or the exit path.'
     }
+    [IO.File]::WriteAllText($hook, @'
+try {
+    $f = [IO.File]::Open($g, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    Remove-Item -LiteralPath (Join-Path $localRoot 'private') -Force -ErrorAction SilentlyContinue
+    [IO.File]::Delete($private)
+} catch [System.IO.IOException] { Start-Sleep -Milliseconds 12345 }
+Write-Output Remove-Item [IO.IOException] [IO.FileAccess]::ReadWrite SilentlyContinue
+Write-Host secret,[IO.FileMode]::OpenOrCreate
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if ($summary -notmatch '\[IO.FileMode\] :: OpenOrCreate , \[IO.FileAccess\] :: ReadWrite , \[IO.FileShare\] :: None' -or
+        $summary -notmatch 'Remove-Item -LiteralPath .* -Force -ErrorAction SilentlyContinue' -or
+        $summary -notmatch 'catch \[System.IO.IOException\]' -or $summary -notmatch '\[IO.File\] :: Delete' -or
+        $summary -match 'private|secret|12345' -or
+        ($summary -split 'Write-Output')[-1] -match 'Remove-Item|SilentlyContinue|IOException|FileAccess|ReadWrite|FileMode|OpenOrCreate') {
+        throw 'Require fixed I/O operations in code positions only.'
+    }
     foreach ($prefix in '.\', '..\', './', '../', '..\..\private\', './private/', 'C:/private/', 'bin/') {
         [IO.File]::WriteAllText($hook, '& ' + $prefix + 'dockerrunnerwatchdog.exe job-completed')
         if ((Read-CompletionScript $hook).script.Trim() -cne '& DockerRunnerWatchdog.exe job-completed') {
@@ -219,12 +236,29 @@ exit $local1 . ExitCode
     [IO.File]::WriteAllText($hook, 'Write-Output prefix`; exit')
     Assert-DigestOnly $hook
     foreach ($text in @(
+        'Set-Content -- -EA Ignore'
+        'Set-Content -- -ErrorAction SilentlyContinue'
+        'Set-Content -- -Wait -PassThru'
+        ('Set-Content -' + [char]96 + [char]10 + '- -EA Ignore')
+        ('Set-Content -' + [char]0x2013 + ' -EA Ignore')
+        ('Set-Content ' + [char]0x2014 + [char]0x2015 + ' -EA Ignore')
         'DockerRunnerWatchdog.exe --% --argument private; exit 1'
         'DockerRunnerWatchdog.exe C:\private\--% --argument private; exit 1'
         'DockerRunnerWatchdog.exe prefix--% --argument private; exit 1'
     )) {
         [IO.File]::WriteAllText($hook, $text)
         Assert-DigestOnly $hook
+    }
+    [IO.File]::WriteAllText($hook, @'
+Set-Content $name-EA Ignore
+Set-Content $name-ErrorAction SilentlyContinue
+Write-Host '--' "--" # -- -EA Ignore
+DockerRunnerWatchdog.exe job-completed --config private --timeout private
+'@)
+    $summary = (Read-CompletionScript $hook).script
+    if ($summary -match 'private|Ignore|SilentlyContinue|-EA\b|-ErrorAction' -or
+        $summary -notmatch 'job-completed --config <redacted> --timeout <redacted>') {
+        throw 'Keep quoted and commented markers opaque. Preserve complete long options only.'
     }
     [IO.File]::WriteAllText($hook, @'
 Write-Host "--%" '--%' # --% exit 1
@@ -419,12 +453,12 @@ exit 0
     if ($copy.hook.sha256 -cne $unsupported.sha256 -or $copy.hook.script -cne 'unsupported') {
         throw 'The operator cannot identify a readable hook with unsupported text.'
     }
-    $schedule = @{ items = @(@{ clocks = @(@{ pacific = '01:00'; days = 1 }); events = @('100 2026-12-20T09:00:00Z') }) }
-    $encrypted = Protect-HookReport $public @{ maintenance = $schedule; hook = $parsed }
+    $sample = @{ application = @{ events = @(@{ operation = 'gate'; outcome = 'sharing' }) } }
+    $encrypted = Protect-HookReport $public @{ records = $sample; hook = $parsed }
     $copy = (Unprotect-CmsMessage -To $cert -Content $encrypted) | ConvertFrom-Json
-    if ($copy.maintenance.items[0].clocks[0].pacific -cne '01:00' -or
-        $copy.maintenance.items[0].events[0] -cne '100 2026-12-20T09:00:00Z') {
-        throw 'The operator cannot recover nested schedule details.'
+    if ($copy.records.application.events[0].operation -cne 'gate' -or
+        $copy.records.application.events[0].outcome -cne 'sharing') {
+        throw 'The operator cannot recover nested service details.'
     }
     $expired = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-2), [DateTimeOffset]::UtcNow.AddDays(-1))
     try {
@@ -435,17 +469,6 @@ exit 0
     Save-EncryptedReport $output $ciphertext
     Assert-Refusal { Save-EncryptedReport $output $ciphertext }
     if ([IO.File]::ReadAllText($output) -cne $ciphertext) { throw 'Artifact changed.' }
-    if ((Get-AccountClass 'unrelated-credential') -cne 'custom' -or
-        (Get-AccountClass 'S-1-5-18') -cne 'system') { throw 'Unexpected account data.' }
-    foreach ($account in 'S-1-5-19', 'NT AUTHORITY\LocalService', 'NT AUTHORITY\LOCAL SERVICE') {
-        if ((Get-AccountClass $account) -cne 'local-service') { throw 'Expected the local service account.' }
-    }
-    foreach ($account in 'S-1-5-20', 'NT AUTHORITY\NetworkService', 'NT AUTHORITY\NETWORK SERVICE') {
-        if ((Get-AccountClass $account) -cne 'network-service') { throw 'Expected the network service account.' }
-    }
-    foreach ($account in 'EXAMPLE\LOCAL SERVICE', 'NT AUTHORITY\NETWORK SERVICE BACKUP') {
-        if ((Get-AccountClass $account) -cne 'custom') { throw 'Do not match a custom account by part of its name.' }
-    }
     foreach ($runner in 'DAD-MACHINE', 'ELI-MACHINE') {
         Assert-InspectionHost $runner $runner $runner
         Assert-InspectionHost 'Windows-pool' $runner $runner
