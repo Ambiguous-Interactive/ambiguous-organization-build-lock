@@ -209,6 +209,7 @@ for (const version of ["", "1.15.0"]) {
     });
     const releaseSha = harness.shasByTag.get("v1.15.0");
     assert.notEqual(gitRun(harness.work, "rev-parse", "HEAD"), releaseSha);
+    gitRun(harness.work, "checkout", "--detach", "HEAD");
     gitRun(harness.work, "tag", "-d", "v1.15.0");
     gitRun(harness.work, "tag", "v1", harness.shasByTag.get("v1.14.0"));
     gitRun(harness.remotePath, "tag", "v1", releaseSha);
@@ -235,6 +236,39 @@ for (const version of ["", "1.15.0"]) {
     assert.doesNotMatch(fs.readFileSync(harness.events, "utf8"), /gh pr create|gh workflow run/);
     assert.equal(authorizationBranchOnRemote(harness, "release-authorization/v1.15.0"), "");
     assert.equal(gitRun(harness.work, "rev-parse", "refs/tags/v1.14.0"), harness.shasByTag.get("v1.14.0"));
+  });
+}
+
+for (const variant of ["older ancestor", "unmerged side", "merged side", "previous release on a side"]) {
+  test("release retry requires ordered first-parent history even with matching tags: " + variant, (t) => {
+    const h = releaseAuthorizationHarness(t, {
+      publishedReleases: defaultPublishedReleases(), authorizedTags: ["v1.14.0"]
+    });
+    const seed = path.join(h.root, "seed");
+    let main = gitRun(seed, "rev-parse", "HEAD");
+    let candidate = h.shasByTag.get("v1.12.1");
+    if (variant === "previous release on a side") {
+      // The candidate is on main. The approval is reachable only through the second parent.
+      main = gitRun(seed, "commit-tree", "HEAD^{tree}", "-p", "v1.12.1", "-p", main, "-m", "Merge policy");
+      candidate = main;
+    } else if (variant !== "older ancestor") {
+      candidate = gitRun(seed, "commit-tree", "v1.15.0^{tree}", "-p", "v1.14.0", "-m", "Side release");
+      if (variant === "merged side") {
+        main = gitRun(seed, "commit-tree", "HEAD^{tree}", "-p", main, "-p", candidate, "-m", "Merge side");
+      }
+    }
+    gitRun(seed, "push", "origin", main + ":refs/heads/main", "+" + candidate + ":refs/tags/v1.15.0");
+    gitRun(h.work, "fetch", "origin", "main", "+refs/tags/v1.15.0:refs/tags/v1.15.0");
+    gitRun(h.work, "checkout", "--detach", "origin/main");
+    assert.equal(gitRun(h.work, "rev-parse", "refs/tags/v1.15.0"), candidate);
+
+    const result = h.run();
+
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /first-parent history of main/);
+    assert.doesNotMatch(fs.readFileSync(h.events, "utf8"), /gh pr |gh workflow run/);
+    assert.equal(authorizationBranchOnRemote(h, "release-authorization/v1.15.0"), "");
+    assert.equal(gitRun(h.work, "status", "--porcelain"), "");
   });
 }
 

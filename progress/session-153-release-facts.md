@@ -75,5 +75,15 @@ Authorization still requires a protected merge.
   passed. The fixtures moved `main` during commit, push and PR creation.
   A checkout hook damaged a synthetic policy to exercise the second
   UTF-8 check without moving `main`.
+- On 24 December, four retry tests created offers with matching tags
+  but invalid history. An older commit and two side commits passed.
+  One side commit had already merged. The fourth case put the previous
+  release on a side branch. Check both commits in order on the
+  first-parent path from the verified `main` commit. All nine targeted
+  checks then passed, including detached retries and a repeat approval.
+  All 35 stable `v1` tags in the local checkout followed that order on
+  base `38ddb500a3`. This check cannot prove the original publishing SHA.
+  The PR now asks the reviewer to compare it with the publishing run.
 - Keep the existing operations guidance. Its requirement to synchronize
-  live facts already covers this case. The regression checks enforce it.
+  live facts already covers this case. Keep the release-specific history
+  rule in the runbook and regression tests.

@@ -160,8 +160,12 @@ standard allowlists together. Verify both tags on the remote. The new tag
 must resolve to the proposed commit. For a new release, verify the tag
 against the publishing run's commit. Stop if a cached tag changes
 commits during the fetch. A retry can run on a later main commit.
-Compare that offer to the original publishing run before merge.
-A fresh checkout alone cannot detect an earlier tag change.
+
+Both release commits must be in the first-parent history of `main`.
+A new release must follow the previous approved release on that path.
+A commit from a merged side branch does not qualify. Before you merge,
+compare the proposed SHA with the original publishing run. A tag can
+move to another valid commit on that path before a retry checks it out.
 
 If PR creation stops after the push and `main` has not changed, retry
 from `main`. The retry can reuse the original branch when only the

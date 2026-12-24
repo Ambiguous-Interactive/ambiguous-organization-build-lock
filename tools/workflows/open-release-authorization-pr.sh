@@ -90,6 +90,15 @@ if (!render(facts).equals(bytes) || prior?.commit !== latest.commit || prior.tag
 if (proposed.tag !== tag || proposed.commit !== releaseSha) {
   throw new Error(`${factsPath} would disagree with the consumer target ${proposed.tag}.`);
 }
+// Walk back from the verified main commit. The same release can match
+// both positions. A new release must follow the previous release commit.
+const history = execFileSync("git", [
+  "--no-replace-objects", "rev-list", "--first-parent", mainSha
+], { encoding: "utf8" }).trimEnd().split("\n");
+const position = history.indexOf(releaseSha);
+if (position < 0 || history.indexOf(latest.commit) < position) {
+  throw new Error("The releases must occur in order in the first-parent history of main.");
+}
 if (expectedPrevious || releaseSha !== latest.commit) {
   for (const key of keys) {
     if (policy[key].includes(releaseSha)) {
@@ -304,6 +313,7 @@ Authorize release v${RELEASE_VERSION} at ${release_sha} for consumer pins.
 
 ## Review before merge (merge = the authorization decision)
 
+- Compare ${release_sha} with the commit from the original publishing run.
 - Diff to review: https://github.com/${GITHUB_REPOSITORY}/compare/${previous_sha}...${release_sha}
 - Public action and runtime files changed:
 \`\`\`
