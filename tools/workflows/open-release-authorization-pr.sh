@@ -87,18 +87,20 @@ for (const key of keys) {
 // commits and older lock-only entries. Ignore the order of its arrays.
 const tags = execFileSync("git", [
   "tag", "--list", "--sort=-version:refname",
-  "--format=%(refname:strip=2) %(objectname) %(*objectname) %(objecttype) %(*objecttype)", "v*"
+  "--format=%(refname:strip=2) %(objectname) %(*objectname) %(objecttype) %(*objecttype) %(object) %(type)", "v*"
 ], { encoding: "utf8" });
 const approved = new Set(policy.approvedLockShas);
 let latest;
 let proposed;
 for (const line of tags.split("\n")) {
-  const [name, object, peeled, type, peeledType] = line.split(" ");
+  const [name, object, peeled, type, peeledType, target, targetType] = line.split(" ");
   if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(name)) continue;
-  if ((peeledType || type) !== "commit") {
+  // Some Git versions peel nested tags. Check the direct target too.
+  const annotated = type === "tag" && targetType === "commit" && peeledType === "commit" && target === peeled;
+  if (type !== "commit" && !annotated) {
     throw new Error("Every stable release tag must identify a commit.");
   }
-  const sha = peeled || object;
+  const sha = annotated ? target : object;
   if (!approved.has(sha) && sha !== releaseSha) continue;
   // Git and the consumer version sort can disagree on leading zeros.
   // Check every relevant tag, including those below the first match.
@@ -422,15 +424,9 @@ if (comparable(process.argv[2]) !== comparable(process.argv[3])) {
 }
 EOF
   offer_sha="${retry_sha}"
-else
-  # The empty lease requires an absent ref. Never delete the branch.
-  # Another draft can start using this commit after any PR lookup.
-  verify_release_refs
-  if ! git push --no-follow-tags --force-with-lease="${branch_ref}:" origin "${offer_sha}:${branch_ref}" >/dev/null 2>&1; then
-    offer_failure "Cannot confirm the authorization branch push."
-  fi
 fi
 
+# Finish local draft preparation before creating a remote branch.
 body_file="$(mktemp)"
 trap 'rm -f "${body_file}"' EXIT
 cat > "${body_file}" <<EOF
@@ -452,6 +448,17 @@ ${changed_files}
 Merging adds ${release_sha} to \`approvedLockShas\` and \`approvedReturnShas\` in \`${policy_path}\`.
 It updates \`publishedRelease\` in \`${facts_path}\`. Darwin return approval stays unchanged.
 EOF
+
+if [[ -z "${existing}" ]]; then
+  # The empty lease requires an absent ref. Never delete the branch.
+  # Another draft can start using this commit after any PR lookup.
+  verify_release_refs
+  echo "Preparing to push ${branch_ref} at ${offer_sha}."
+  if ! git push --no-follow-tags --force-with-lease="${branch_ref}:" origin "${offer_sha}:${branch_ref}" >/dev/null 2>&1; then
+    offer_failure "Cannot confirm the authorization branch push."
+  fi
+  echo "Push acknowledged for ${branch_ref} at ${offer_sha}."
+fi
 
 # Only a reviewer marks the draft ready. A lost response can hide an
 # accepted PR, even if the next listing still shows no PR.

@@ -112,6 +112,71 @@ test("incident recovery alert facts and guidance stay synchronized", () => {
   );
 });
 
+function stableTags(listing) {
+  return listing.split("\n").map((row) => row.split(" "))
+    .filter(([tag]) => /^v\d+\.\d+\.\d+$/.test(tag));
+}
+
+function newestApprovedRelease(tags, policy) {
+  // Use the same tag checks as open-release-authorization-pr.sh.
+  // A later alias can change the consumer's version sort.
+  let latest;
+  for (const [tag, object, peeled, type, peeledType, target, targetType] of tags) {
+    const annotated = type === "tag" && targetType === "commit" && peeledType === "commit" && target === peeled;
+    assert.ok(type === "commit" || annotated, `${tag} must identify a commit`);
+    const commit = annotated ? target : object;
+    if (!policy.approvedLockShas.includes(commit)) continue;
+    assert.doesNotMatch(tag, /[v.]0[0-9]/, `Approved tag ${tag} contains a leading zero`);
+    latest ??= { tag, commit };
+  }
+  assert.ok(latest, "No stable tag matches an approved lock commit");
+  assert.ok(policy.approvedReturnShas.includes(latest.commit), "The newest lock approval needs return approval");
+  return latest;
+}
+
+const older = "a".repeat(40);
+const current = "b".repeat(40);
+const unrelated = "c".repeat(40);
+const annotation = "d".repeat(40);
+function selectRelease(extra, returns = [current]) {
+  const tags = stableTags([
+    `v1.19.0 ${unrelated}  commit `,
+    `v1.18.3 ${annotation} ${current} tag commit ${current} commit`,
+    `v1.18.2 ${older}  commit `,
+    extra
+  ].join("\n"));
+  return newestApprovedRelease(tags, { approvedLockShas: [older, current], approvedReturnShas: returns });
+}
+
+test("release selection accepts an annotated commit and ignores unrelated aliases and prereleases", () => {
+  for (const row of [`v1.019.0 ${unrelated}  commit `, `v1.020.0-rc.1 ${older}  tree `, `v1.5.0 ${older}  commit `]) {
+    assert.deepEqual(selectRelease(row), { tag: "v1.18.3", commit: current });
+  }
+});
+
+for (const alias of ["v02.0.0", "v1.019.0", "v1.18.04", "v1.01.0"]) {
+  test(`release selection rejects approved alias ${alias} after the first match`, () => {
+    assert.throws(() => selectRelease(`${alias} ${older}  commit `), /leading zero/);
+    assert.throws(() => selectRelease(`${alias} ${annotation} ${older} tag commit ${older} commit`), /leading zero/);
+  });
+}
+
+for (const [kind, object] of [
+  ["tree", `${unrelated}  tree `],
+  ["annotated blob", `${annotation} ${unrelated} tag blob ${unrelated} blob`],
+  ["nested tag", `${annotation} ${unrelated} tag tag ${unrelated} tag`],
+  ["recursively peeled tag", `${annotation} ${unrelated} tag commit ${older} tag`],
+  ["inconsistent target", `${annotation} ${unrelated} tag commit ${older} commit`]
+]) {
+  test(`release selection rejects a lower stable tag with target type ${kind}`, () => {
+    assert.throws(() => selectRelease(`v1.0.0 ${object}`), /commit/);
+  });
+}
+
+test("release selection requires return approval for the newest lock approval", () => {
+  assert.throws(() => selectRelease("", [older]), /return approval/);
+});
+
 test("published release matches the newest approved stable tag", (t) => {
   const required = process.env.REQUIRE_RELEASE_TAGS === "true";
   if (!fs.existsSync(path.join(repoRoot, ".git"))) {
@@ -119,19 +184,16 @@ test("published release matches the newest approved stable tag", (t) => {
     return t.skip("A source archive has no Git tag inventory");
   }
   const git = (...args) => execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
-  const tags = git("tag", "--list", "--sort=-version:refname", "v*").split("\n")
-    .filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag));
+  const tags = stableTags(git("tag", "--list", "--sort=-version:refname",
+    "--format=%(refname:strip=2) %(objectname) %(*objectname) %(objecttype) %(*objecttype) %(object) %(type)", "v*"));
   if (!required && !tags.length && git("rev-parse", "--is-shallow-repository") === "true") {
     return t.skip("This shallow checkout has no stable release tags");
   }
   assert.ok(tags.length, "Release validation requires stable tags");
-  const { approvedLockShas } = JSON.parse(read(enrollmentPolicyPath));
-  const commit = (tag) => git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`);
-  const latest = tags.find((tag) => approvedLockShas.includes(commit(tag)));
-  assert.ok(latest, "No stable tag matches an approved lock commit");
+  const latest = newestApprovedRelease(tags, JSON.parse(read(enrollmentPolicyPath)));
   const { publishedRelease } = JSON.parse(read(factsPath));
-  assert.equal(publishedRelease.tag, latest);
-  assert.equal(publishedRelease.commit, commit(latest));
+  assert.equal(publishedRelease.tag, latest.tag);
+  assert.equal(publishedRelease.commit, latest.commit);
 });
 
 test("steady-state runbook reports the registered release and consumer inventory", () => {

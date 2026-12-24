@@ -65,33 +65,37 @@ or writer App. The current inventory is recorded in
 
 ## Release authorization
 
-Releases are cut by the automatic `Auto release` workflow. Each release is not
-usable by consumers until a reviewed pull request adds its exact SHA to
-`unity-enrollment-policy.json`.
+`Auto release` publishes releases from protected `main`. Publication
+alone does not authorize a consumer pin. A pin to an unapproved SHA
+fails the policy check with `unapproved-lock-ref`.
 
 `Auto release` reports unreleased commits only after semantic-release publishes
 no release. The warning names the last reachable release tag, commit count,
 and subject types found. It also lists commit subject errors. The report does
 not fail the workflow. semantic-release decides which commits produce a release.
 
-After each release, `Auto release` opens an `Authorize vN.N.N release adoption`
-pull request. Every workflow run, including scheduled runs and manual
-dispatch, proposes the newest release that the policy does not list yet, so a
-failed or missed proposal is retried until the pull request is merged.
-Merging that pull request is the human authorization decision;
-the automation only opens it. Review the diff between the newest previously
-approved SHA and the new release SHA. If the diff touches
-`return-unity-license` or its runtime, review that credential-bearing path
-before merge. Merge adds the SHA to both `approvedLockShas` and
-`approvedReturnShas`.
+The authorization step considers the new release. If the run publishes
+nothing, it checks only the newest stable release it finds. It skips
+superseded releases. Closing an authorization PR without merging
+declines that version and stops automatic offers for it.
 
-Until the merge, consumer pins to the new release fail closed as
-`unapproved-lock-ref`. The released-but-unauthorized gap is therefore visible
-as an open pull request, not as a silent absence.
+The writer App requests a draft PR. A retry checks an existing PR
+without changing it. A failed request can leave a branch without a PR.
+A lost response can hide an accepted draft. If `main` advances, a retry
+cannot reuse an offer with the old parent. Check the run and follow
+the [recovery procedure](operations-runbook.md#consumer-repin-automation).
 
-After each authorization merge, the central `Repin consumer lock references`
-workflow opens repin pull requests in enrolled repositories. Each pull request
-moves the repository's lock action references to the newly authorized release.
+Compare the proposed SHA with the publishing run. Review the changes
+since the previous approval, especially `return-unity-license` and its
+credential-bearing runtime. Verify both files and CI on the exact head
+before marking the draft ready. Only a reviewed merge to protected
+`main` authorizes the release. It adds the SHA to `approvedLockShas`
+and `approvedReturnShas` in `unity-enrollment-policy.json` and updates
+`publishedRelease` in `docs/operations-facts.json`.
+
+The scheduled `Repin consumer lock references` workflow proposes the
+newest authorized release to enrolled repositories. Each pull request
+moves the repository's lock action references to that release.
 The automation enables auto-merge on every offer it opens, so GitHub merges
 the offer once every required check and merge rule passes; no click is
 needed. The merge gates stay with the consumer: a repository can turn off its
@@ -102,8 +106,8 @@ keeps that decision. When GitHub refuses the request, the run stays green,
 the offer stays open for a manual merge, and the run summary records the
 gap. A closed repin offer stays closed: the automation never re-offers that
 repin, and it leaves the repin branch untouched. A consumer close is a
-decline; a manual reopen can restore the offer. A new release
-opens a new repin pull request. When no permitted lock-pin change remains
+decline; a manual reopen can restore the offer. A newer authorized release
+can receive a new repin pull request. When no permitted lock-pin change remains
 to reach the authorized release, the automation closes every open offer
 whose head branch matches its `automation/repin-lock-<short sha>` name.
 The run summary records the count, and the offer branches stay untouched.
@@ -354,13 +358,12 @@ the repinned pins are Dependabot-visible. Two limits keep the central
 repin offer as the complete update. Dependabot moves only the `uses:` line,
 so a repository with reviewed companions must not merge a Dependabot-only
 pin update; the offered commit would be incomplete and the consumer contract
-tests would stay red. Dependabot proposes an update when a release
-publishes, before the release is authorized, and that pin fails closed as
-`unapproved-lock-ref`; the pull request stays red until the central
-authorization pull request merges. After that merge, a rebase makes the
-Dependabot pull request green. Merging either pull request answers the
-adoption. The next repin run closes a superseded central offer; it never
-touches a Dependabot pull request.
+tests would stay red. Dependabot can propose a release before authorization.
+That pin fails as `unapproved-lock-ref`. If the central review approves
+that exact SHA, rebase and check the complete update again.
+After the consumer merges a complete update to an approved SHA, the
+next repin run closes a superseded central offer. It leaves Dependabot
+pull requests alone.
 
 ## Workflow contract
 

@@ -155,6 +155,27 @@ Authorization still requires a protected merge.
   It requested CI once. The saved commit remained available.
   A prior decline prevented another offer. A newer stable release
   received its own branch and left the old branch intact.
+- The enrollment guide promised an open PR and retries until merge.
+  Local checks confirmed that a refusal can leave only a branch.
+  Discovery skips older releases. A decline stops automatic offers.
+  Document the draft, both files, the protected merge and recovery
+  when a change to `main` prevents reuse.
+- The release check stopped at the first approved tag. In a local
+  replay, 16 of 34 cases passed incorrectly across full and shallow
+  checkouts. The consumer resolver selected `v1.019.0` on an older
+  approval while the test accepted `v1.18.3`. Eight focused checks
+  failed. Check every stable tag target and every approved version.
+  Require return approval for the selected commit.
+- Git 2.56.0 followed a nested tag to a commit. Git 2.39.5 stopped
+  at the inner tag. Four checks failed on 2.56.0. Require the direct
+  target and the resolved object to identify the same commit.
+  All 19 focused checks passed on both versions. A single annotated
+  commit still produced a draft.
+- A failed `mktemp` or draft write left an offer branch before the
+  run logged its full ref and commit. Four checks failed. Prepare
+  the draft before the first push. Log the intended ref and SHA,
+  then confirm only an acknowledged push. All five local checks passed,
+  including a lost response, a matching retry and a stale parent.
 - Keep the existing operations guidance. Its requirement to synchronize
   live facts already covers this case. Keep the release-specific history
   rule in the runbook and regression tests.

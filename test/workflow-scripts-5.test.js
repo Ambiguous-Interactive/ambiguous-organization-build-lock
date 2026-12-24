@@ -343,15 +343,20 @@ test("the tag inventory includes aliases created on the remote after checkout", 
 });
 
 for (const authorized of [false, true]) {
-  for (const kind of ["tree", "annotated blob"]) {
+  for (const kind of ["tree", "annotated blob", "nested tag"]) {
     test(`a stable tag blocks authorization for object type ${kind} (already approved: ${authorized})`, (t) => {
       const h = releaseAuthorizationHarness(t, {
         publishedReleases: defaultPublishedReleases(),
         authorizedTags: authorized ? ["v1.14.0", "v1.15.0"] : ["v1.14.0"]
       });
+      const annotate = (tag, target) => gitRun(h.remotePath, "-c", "user.name=seed", "-c", "user.email=seed@example.com",
+        "tag", "-a", tag, "-m", "fixture", target);
       if (kind === "tree") gitRun(h.remotePath, "tag", "v1.19.2", "HEAD^{tree}");
-      else gitRun(h.remotePath, "-c", "user.name=seed", "-c", "user.email=seed@example.com",
-        "tag", "-a", "v1.19.2", "-m", "wrong object", "HEAD:unity-enrollment-policy.json");
+      if (kind === "annotated blob") annotate("v1.19.2", "HEAD:unity-enrollment-policy.json");
+      if (kind === "nested tag") {
+        annotate("inner", "HEAD");
+        annotate("v1.19.2", "refs/tags/inner");
+      }
 
       const result = h.run();
       assert.notEqual(result.status, 0, result.stdout);
@@ -969,6 +974,23 @@ for (const status of ["201", "403"]) {
   });
 }
 
+for (const command of ["mktemp", "cat"]) {
+  test(`a draft preparation failure in ${command} stops before the offer push`, (t) => {
+    const h = releaseAuthorizationHarness(t, {
+      publishedReleases: defaultPublishedReleases(), authorizedTags: ["v1.14.0"]
+    });
+    writeExecutable(path.join(h.root, "shims", command),
+      '#!/bin/sh\necho preparation-failed >> "$TEST_EVENTS"\nexit 1\n');
+    const result = h.run();
+    assert.notEqual(result.status, 0);
+    const events = fs.readFileSync(h.events, "utf8");
+    assert.match(events, /preparation-failed/);
+    assert.doesNotMatch(events, /--method POST|gh workflow run/);
+    assert.equal(authorizationBranchOnRemote(h, h.pull.head.ref), "");
+    assert.doesNotMatch(result.stdout, /Preparing to push|Push acknowledged/);
+  });
+}
+
 test("a lost push response keeps the branch and reports the exact offer", (t) => {
   const h = releaseAuthorizationHarness(t, {
     publishedReleases: defaultPublishedReleases(), authorizedTags: ["v1.14.0"]
@@ -981,8 +1003,32 @@ test("a lost push response keeps the branch and reports the exact offer", (t) =>
   const result = h.run();
   const sha = gitRun(h.work, "rev-parse", "HEAD");
   assertOfferRecovery(h, result, sha);
-  assert.equal(gitRun(h.remotePath, "rev-parse", "refs/heads/" + h.pull.head.ref), sha);
+  const ref = "refs/heads/" + h.pull.head.ref;
+  assert.equal(gitRun(h.remotePath, "rev-parse", ref), sha);
+  assert.ok(result.stdout.includes(`Preparing to push ${ref} at ${sha}.`));
+  assert.doesNotMatch(result.stdout, /Push acknowledged/);
   assert.doesNotMatch(fs.readFileSync(h.events, "utf8"), /--method POST|gh workflow run/);
+});
+
+test("a stale orphan stops the retry before draft preparation or another push", (t) => {
+  const h = releaseAuthorizationHarness(t, {
+    publishedReleases: defaultPublishedReleases(), authorizedTags: ["v1.14.0"], prCreateStatus: "403"
+  });
+  const ref = "refs/heads/" + h.pull.head.ref;
+  const first = h.run();
+  const original = gitRun(h.remotePath, "rev-parse", ref);
+  assertOfferRecovery(h, first, original);
+  gitRun(h.work, "checkout", "main");
+  gitRun(h.work, "commit", "--allow-empty", "-m", "Advance main");
+  gitRun(h.work, "push", "origin", "main");
+  fs.writeFileSync(h.events, "");
+  writeExecutable(path.join(h.root, "shims", "mktemp"), '#!/bin/sh\necho mktemp >> "$TEST_EVENTS"\nexit 1\n');
+  const retry = h.run();
+  assert.notEqual(retry.status, 0);
+  assert.match(retry.stderr, /existing branch does not match/);
+  assert.doesNotMatch(retry.stdout, /Preparing to push|Push acknowledged/);
+  assert.doesNotMatch(fs.readFileSync(h.events, "utf8"), /mktemp|--method POST|gh workflow run/);
+  assert.equal(gitRun(h.remotePath, "rev-parse", ref), original);
 });
 
 test("release authorization can retry an unchanged orphan without editing or deleting it", (t) => {
@@ -994,11 +1040,13 @@ test("release authorization can retry an unchanged orphan without editing or del
   const first = h.run();
   assert.equal(first.status, 0, first.stderr);
   const original = gitRun(h.remotePath, "rev-parse", ref);
+  assert.ok(first.stdout.includes(`Preparing to push ${ref} at ${original}.\nPush acknowledged for ${ref} at ${original}.`));
   gitRun(h.work, "checkout", "main");
   fs.unlinkSync(h.created);
   fs.writeFileSync(h.events, "");
   const retry = h.run();
   assert.equal(retry.status, 0, retry.stderr);
+  assert.doesNotMatch(retry.stdout, /Preparing to push|Push acknowledged/);
   assert.equal(gitRun(h.remotePath, "rev-parse", ref), original);
   assert.match(fs.readFileSync(h.events, "utf8"), /--method POST/);
   gitRun(h.work, "checkout", "main");
