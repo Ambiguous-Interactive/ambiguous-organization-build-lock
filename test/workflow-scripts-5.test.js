@@ -35,7 +35,7 @@ test("consumer repin fails closed when the offer scan page hits its bound", (t) 
 
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /offer list may be truncated/);
-  assert.match(result.stderr, /could not close the superseded repin offers/);
+  assert.match(result.stderr, /superseded offer review is incomplete/);
   assert.equal(repinEventLog(harness).filter((event) => event.startsWith("close")).length, 0);
 });
 
@@ -52,8 +52,10 @@ test("consumer repin fails closed when a superseded offer cannot be closed", (t)
   const result = harness.run();
 
   assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /could not close the superseded repin offers/);
+  assert.match(result.stderr, /::warning::.*close of repin offer #801 is unconfirmed/);
+  assert.match(result.stderr, /superseded offer review is incomplete/);
   const summary = fs.readFileSync(harness.summaryPath, "utf8");
+  assert.match(summary, /close of repin offer #801 is unconfirmed/);
   assert.match(summary, /\| `Ambiguous-Interactive\/unity-helpers` \| failed; see the job log \|/);
 });
 

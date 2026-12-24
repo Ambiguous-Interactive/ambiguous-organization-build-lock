@@ -1638,7 +1638,7 @@ test("organization merge-policy audit is exact, read-only, and fail closed", () 
   assert.equal(trustedCheckout.with.ref, "main");
 });
 
-test("consumer repin automation is scheduled, least privilege, and merges only through gated auto-merge", () => {
+test("consumer repin uses one reviewed selector for the App token and the update on protected main", () => {
   const text = readWorkflow("repin-consumer-locks.yml");
   const automation = readWorkflowScript("repin-consumer-locks.sh");
   const facts = JSON.parse(
@@ -1668,6 +1668,15 @@ test("consumer repin automation is scheduled, least privilege, and merges only t
   assert.equal(checkout.with["persist-credentials"], "false");
   assert.equal(checkout.with.ref, "main");
   assert.ok(scope);
+  assert.match(job.text, /if: github\.ref == 'refs\/heads\/main' && github\.ref_protected\s*\n/);
+  assert.match(text, /workflow_dispatch:\s+inputs:\s+repository:[^]*?required: true\s+type: string/);
+  assert.equal(facts.consumerRepin.dispatchInput, "repository");
+  assert.equal(facts.consumerRepin.allRepositories, "all");
+  assert.equal(facts.consumerRepin.singleRepositoryAutoMerge, false);
+  const selector = "${{ github.event_name == 'schedule' && 'all' || inputs.repository }}";
+  assert.equal(scope.env.REPIN_REPOSITORY, selector);
+  assert.equal(repin.env.REPIN_REPOSITORY, selector);
+  assert.ok(steps.indexOf(scope) < steps.indexOf(token) && steps.indexOf(token) < steps.indexOf(repin));
   assert.match(token.uses, /^actions\/create-github-app-token@[a-f0-9]{40}$/);
   assert.equal(token.with["app-id"], "${{ secrets.BUILD_LOCK_APP_ID }}");
   assert.equal(token.with["private-key"], "${{ secrets.BUILD_LOCK_APP_PRIVATE_KEY }}");
@@ -1689,7 +1698,14 @@ test("consumer repin automation is scheduled, least privilege, and merges only t
   assert.match(automation, /gh pr list/);
   assert.match(automation, /--head "\$\{branch_name\}"/);
   assert.match(automation, /--state open/);
-  assert.doesNotMatch(automation, /gh pr merge|gh pr .*--merge|push[^\n]*--force/);
+  const pushes = automation.replace(/\\\n\s*/g, "").split("\n").map((line) => line.trim())
+    .filter((line) => !line.startsWith("#") && /\b(?:git|repin_remote_git)\b.*\bpush\s/.test(line));
+  assert.deepEqual(pushes, [
+    'if ! repin_remote_git "${directory}" "${authorization}" push --no-follow-tags --force-with-lease="${branch_ref}:" ' +
+      '"https://github.com/${repository}.git" "${local_tip}:${branch_ref}"; then'
+  ]);
+  assert.match(automation, /branch_ref="refs\/heads\/\$\{branch_name\}"/);
+  assert.doesNotMatch(automation, /gh pr merge|gh pr .*--merge|push[^\n]*--force(?:\s|$)|push[^\n]* -f\b/);
   assert.doesNotMatch(automation, /https:\/\/[^$\s]*@github\.com/);
   assert.match(automation, /CONSUMER_PUSH_AUTHORIZATION="\$\{authorization\}"/);
 
@@ -1697,7 +1713,7 @@ test("consumer repin automation is scheduled, least privilege, and merges only t
   // auto-merge request, made once per new offer, with every failure recorded
   // in the run summary instead of a merge the automation performs itself.
   assert.match(automation, /enablePullRequestAutoMerge/);
-  assert.match(automation, /auto-merge was not enabled/);
+  assert.match(automation, /auto-merge is unconfirmed/);
   assert.doesNotMatch(automation, /gh pr ready/);
 });
 

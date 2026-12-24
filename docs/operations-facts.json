@@ -24,6 +24,9 @@
   },
   "consumerRepin": {
     "schedule": "37 6 * * *",
+    "dispatchInput": "repository",
+    "allRepositories": "all",
+    "singleRepositoryAutoMerge": false,
     "appSecretPrefix": "BUILD_LOCK_APP",
     "branchPrefix": "automation/repin-lock-"
   }

@@ -590,19 +590,31 @@ function consumerRepinHarness(t, consumerStates) {
       continue;
     }
     fs.mkdirSync(path.join(prState, name), { recursive: true });
-    // The fixtures are the raw pull-request lists the GitHub API would
-    // return; the shim applies the state and head filters and the script's
-    // own --jq filter, so the ownership filter runs for real.
+    // Model the CLI author format separately from the GraphQL Bot.
+    const repository = repinOrganization + "/" + name;
+    const remote = path.join(root, "remote", repository + ".git");
+    const base = gitRun(remote, "rev-parse", "HEAD");
+    const offerRow = (number, headRefName) => ({
+      number, headRefName, baseRefName: "master", isCrossRepository: false,
+      state: "OPEN", baseRefOid: base, headRefOid: branches.get(name) || base,
+      author: { login: "app/ambiguous-build-lock-automation", is_bot: true },
+      url: "https://github.com/" + repository + "/pull/" + number
+    });
     const open = [];
     for (let index = 0; index < (state.openPrs || 0); index += 1) {
-      open.push({ number: 700 + index, headRefName: branchName });
+      open.push(offerRow(700 + index, branchName));
     }
     for (const offer of state.openOffers || []) {
-      open.push({ number: offer.number, headRefName: offer.head });
+      open.push(offerRow(offer.number, offer.head || branchName));
+    }
+    if (state.atTarget && !state.automation) {
+      for (const head of new Set(open.map((row) => row.headRefName))) {
+        if (head.startsWith("automation/")) gitRun(remote, "branch", head, base);
+      }
     }
     const closed = [];
     for (let index = 0; index < (state.closedPrs || 0); index += 1) {
-      closed.push({ number: 800 + index, headRefName: branchName });
+      closed.push({ ...offerRow(800 + index, branchName), state: "CLOSED" });
     }
     fs.writeFileSync(path.join(prState, name, "open.json"), JSON.stringify(open));
     fs.writeFileSync(path.join(prState, name, "closed.json"), JSON.stringify(closed));
@@ -612,15 +624,16 @@ function consumerRepinHarness(t, consumerStates) {
     if (state.failAutoMerge) {
       fs.writeFileSync(path.join(prState, name, "fail-automerge"), "1\n");
     }
-    if (state.noMergeMethods) {
-      fs.writeFileSync(path.join(prState, name, "no-merge-methods"), "1\n");
-    }
-    if (state.mergeMethodsMergeOnly) {
-      fs.writeFileSync(path.join(prState, name, "merge-methods-merge-only"), "1\n");
-    }
-    if (state.mergeMethodsRebaseOnly) {
-      fs.writeFileSync(path.join(prState, name, "merge-methods-rebase-only"), "1\n");
-    }
+    fs.writeFileSync(path.join(prState, name, "identity.json"), JSON.stringify({
+      nameWithOwner: repository,
+      squashMergeAllowed: !state.noMergeMethods && !state.mergeMethodsMergeOnly && !state.mergeMethodsRebaseOnly,
+      mergeCommitAllowed: !state.noMergeMethods && !state.mergeMethodsRebaseOnly,
+      rebaseMergeAllowed: Boolean(state.mergeMethodsRebaseOnly),
+      pullRequest: {
+        id: "PR_" + name + "_test", baseRefName: "master", state: "OPEN",
+        isCrossRepository: false, author: { login: "ambiguous-build-lock-automation", __typename: "Bot" }
+      }
+    }));
     if (state.malformedPrUrl) {
       fs.writeFileSync(path.join(prState, name, "malformed-pr-url"), "1\n");
     }
@@ -636,12 +649,13 @@ function consumerRepinHarness(t, consumerStates) {
     '  exec git clone "${TEST_CLONE_BASE}/${repository}.git" "${directory}" "$@"',
     "fi",
     'if [ "$1" = "pr" ] && [ "$2" = "list" ]; then',
-    '  repository=""; state="open"; head=""; jqexpr=""; limit="30"',
+    '  repository=""; state="open"; head=""; fields=""; jqexpr="."; limit="30"',
     '  previous=""',
     '  for argument in "$@"; do',
     '    if [ "${previous}" = "--repo" ]; then repository="${argument}"; fi',
     '    if [ "${previous}" = "--state" ]; then state="${argument}"; fi',
     '    if [ "${previous}" = "--head" ]; then head="${argument}"; fi',
+    '    if [ "${previous}" = "--json" ]; then fields="${argument}"; fi',
     '    if [ "${previous}" = "--jq" ]; then jqexpr="${argument}"; fi',
     '    if [ "${previous}" = "--limit" ]; then limit="${argument}"; fi',
     '    previous="${argument}"',
@@ -661,7 +675,9 @@ function consumerRepinHarness(t, consumerStates) {
     '  else',
     "    filtered='.'",
     '  fi',
-    '  jq -r --arg head "${head}" --argjson limit "${limit}" "${filtered} | .[0:$limit] | ${jqexpr}" "${state_file}"',
+    '  jq --arg head "${head}" --argjson limit "${limit}" "${filtered} | .[0:$limit]" "${state_file}" |',
+    '    jq --arg fields "${fields}" \'($fields | split(",")) as $keys |',
+    '      map(with_entries(select(.key as $key | $keys | index($key))))\' | jq -r "${jqexpr}"',
     "  exit 0",
     "fi",
     'if [ "$1" = "pr" ] && [ "$2" = "close" ]; then',
@@ -677,15 +693,17 @@ function consumerRepinHarness(t, consumerStates) {
     '  printf \'close %s %s\\n\' "${name}" "${number}" >> "${TEST_EVENTS}"',
     '  printf \'%s\' "${comment}" > "${TEST_PR_STATE}/${name}/last-close-comment.md"',
     '  if [ -f "${TEST_PR_STATE}/${name}/fail-close" ]; then exit 1; fi',
+    '  touch "${TEST_PR_STATE}/${name}/closed-${number}"',
     "  exit 0",
     "fi",
     'if [ "$1" = "pr" ] && [ "$2" = "create" ]; then',
-    '  head=""; title=""',
+    '  head=""; title=""; base=""',
     '  repository=""',
     '  previous=""',
     '  for argument in "$@"; do',
     '    if [ "${previous}" = "--head" ]; then head="${argument}"; fi',
     '    if [ "${previous}" = "--title" ]; then title="${argument}"; fi',
+    '    if [ "${previous}" = "--base" ]; then base="${argument}"; fi',
     '    if [ "${previous}" = "--repo" ]; then repository="${argument}"; fi',
     '    if [ "${previous}" = "--body-file" ]; then bodyfile="${argument}"; fi',
     '    previous="${argument}"',
@@ -693,6 +711,8 @@ function consumerRepinHarness(t, consumerStates) {
     '  printf \'create %s %s\\n\' "${head}" "${title}" >> "${TEST_EVENTS}"',
     '  name="${repository#*/}"',
     '  if [ -n "${bodyfile:-}" ]; then cp "${bodyfile}" "${TEST_PR_STATE}/${name}/last-body.md"; fi',
+    '  echo "${base}" > "${TEST_PR_STATE}/${name}/last-base"',
+    '  echo "${head}" > "${TEST_PR_STATE}/${name}/last-head"',
     '  # gh pr create prints the pull request URL on success; the script parses',
     '  # the number out of it for the auto-merge request.',
     '  counter_file="${TEST_PR_STATE}/${name}/next-pr-number"',
@@ -705,11 +725,12 @@ function consumerRepinHarness(t, consumerStates) {
     '    printf \'unexpected error\\n\'',
     '    exit 0',
     '  fi',
+    '  if [ -f "${TEST_PR_STATE}/${name}/url" ]; then cat "${TEST_PR_STATE}/${name}/url"; exit 0; fi',
     '  printf \'https://github.com/%s/%s/pull/%s\\n\' "${repository%%/*}" "${name}" "${number}"',
     "  exit 0",
     "fi",
     'if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then',
-    '  query=""; jqexpr="."; owner=""; name=""; number=""; node_id=""; merge_method=""',
+    '  query=""; jqexpr="."; owner=""; name=""; number=""; node_id=""; merge_method=""; expected=""',
     '  previous=""',
     '  for argument in "$@"; do',
     '    if [ "${previous}" = "--jq" ]; then jqexpr="${argument}"; fi',
@@ -721,6 +742,7 @@ function consumerRepinHarness(t, consumerStates) {
     '          name=*) name="${argument#name=}";;',
     '          id=*) node_id="${argument#id=}";;',
     '          method=*) merge_method="${argument#method=}";;',
+    '          expectedHeadOid=*) expected="${argument#expectedHeadOid=}";;',
     '        esac',
     '        ;;',
     '      "-F") case "${argument}" in number=*) number="${argument#number=}";; esac ;;',
@@ -730,27 +752,33 @@ function consumerRepinHarness(t, consumerStates) {
     '  case "${query}" in',
     '    *"pullRequest(number"*)',
     '      printf \'prid %s %s %s\\n\' "${owner}" "${name}" "${number}" >> "${TEST_EVENTS}"',
-    '      # The fixtures shape the allowed-methods answer so the script\'s own',
-    '      # SQUASH, MERGE, REBASE preference runs for real.',
-    '      if [ -f "${TEST_PR_STATE}/${name}/no-merge-methods" ]; then',
-    '        printf \'{"data":{"repository":{"pullRequest":{"id":"PR_%s_test"},"squashMergeAllowed":false,"mergeCommitAllowed":false,"rebaseMergeAllowed":false}}}\\n\' "${name}" | jq -r "${jqexpr}"',
-    '      elif [ -f "${TEST_PR_STATE}/${name}/merge-methods-merge-only" ]; then',
-    '        printf \'{"data":{"repository":{"pullRequest":{"id":"PR_%s_test"},"squashMergeAllowed":false,"mergeCommitAllowed":true,"rebaseMergeAllowed":false}}}\\n\' "${name}" | jq -r "${jqexpr}"',
-    '      elif [ -f "${TEST_PR_STATE}/${name}/merge-methods-rebase-only" ]; then',
-    '        printf \'{"data":{"repository":{"pullRequest":{"id":"PR_%s_test"},"squashMergeAllowed":false,"mergeCommitAllowed":false,"rebaseMergeAllowed":true}}}\\n\' "${name}" | jq -r "${jqexpr}"',
-    '      else',
-    '        printf \'{"data":{"repository":{"pullRequest":{"id":"PR_%s_test"},"squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":false}}}\\n\' "${name}" | jq -r "${jqexpr}"',
-    '      fi',
+    '      directory="${TEST_PR_STATE}/${name}"',
+    '      echo "${query}" > "${directory}/identity-query"',
+    '      head="$(jq -r --argjson n "${number}" \'.[] | select(.number == $n) | .headRefName\' "${directory}/open.json")"',
+    '      if [ -z "${head}" ]; then head="$(cat "${directory}/last-head")"; fi',
+    '      oid="$(git -C "${TEST_REMOTE_ROOT}/${owner}/${name}.git" rev-parse --verify "refs/heads/${head}")"',
+    '      base="$(git -C "${TEST_REMOTE_ROOT}/${owner}/${name}.git" rev-parse --verify HEAD)"',
+    '      closed=false; if [ -f "${directory}/closed-${number}" ]; then closed=true; fi',
+    '      jq --arg sha "${oid}" --arg base "${base}" --arg head "${head}" --argjson number "${number}" --argjson closed "${closed}" \\',
+    '        \'.pullRequest |= ({headRefName:$head, headRefOid:$sha, baseRefOid:$base, number:$number} + .)',
+    '         | if $closed then .pullRequest.state = "CLOSED" else . end | {data:{repository:.}}\' \\',
+    '        "${directory}/identity.json" | jq -r "${jqexpr}"',
     '      ;;',
     '    *"enablePullRequestAutoMerge"*)',
     '      target_name="$(printf \'%s\' "${node_id}" | sed -n \'s/^PR_\\(.*\\)_test$/\\1/p\')"',
     '      printf \'automerge %s\\n\' "${target_name}" >> "${TEST_EVENTS}"',
     '      printf \'automerge-method %s %s\\n\' "${target_name}" "${merge_method}" >> "${TEST_EVENTS}"',
+    '      echo "${expected}" > "${TEST_PR_STATE}/${target_name}/expected-head"',
+    '      echo "${query}" > "${TEST_PR_STATE}/${target_name}/mutation"',
     '      if [ -f "${TEST_PR_STATE}/${target_name}/fail-automerge" ]; then',
     '        printf \'GraphQL: Auto-merge is not allowed for this repository (enablePullRequestAutoMerge)\\n\' >&2',
     '        exit 1',
     '      fi',
-    '      printf \'{"data":{"enablePullRequestAutoMerge":{"pullRequest":{"number":901}}}}\\n\' | jq -r "${jqexpr}"',
+    '      number="$(cat "${TEST_PR_STATE}/${target_name}/next-pr-number")"',
+    '      filter="${TEST_PR_STATE}/${target_name}/receipt.jq"',
+    '      if [ ! -f "${filter}" ]; then echo . > "${filter}"; fi',
+    '      jq -n --argjson number "${number}" \'{data:{enablePullRequestAutoMerge:{pullRequest:{number:$number}}}}\' |',
+    '        jq -f "${filter}" | jq -r "${jqexpr}"',
     '      ;;',
     '    *)',
     '      printf \'test shim received an unexpected graphql query: %s\\n\' "${query}" >&2',
@@ -781,11 +809,17 @@ function consumerRepinHarness(t, consumerStates) {
     releaseSha,
     summaryPath,
     remotePath,
-    run: () => {
+    run: (repository = "all") => {
       const workspace = path.join(root, "workspace");
       fs.rmSync(workspace, { recursive: true, force: true });
       fs.mkdirSync(workspace, { recursive: true });
       fs.copyFileSync(policyPath, path.join(workspace, "unity-enrollment-policy.json"));
+      const facts = path.join(root, "facts.json");
+      fs.mkdirSync(path.join(workspace, "docs"));
+      fs.writeFileSync(path.join(workspace, "docs", "operations-facts.json"),
+        fs.existsSync(facts) ? fs.readFileSync(facts) : JSON.stringify({
+          publishedRelease: { tag: "v1.14.0", commit: releaseSha }
+        }));
       gitRun(root, "init", "-q", "-b", "main", workspace);
       gitRun(workspace, "remote", "add", "origin", targetRepository);
       return childProcess.spawnSync(
@@ -799,10 +833,14 @@ function consumerRepinHarness(t, consumerStates) {
             PATH: `${shims}:${process.env.PATH}`,
             GIT_CONFIG_GLOBAL: gitConfig,
             CONSUMER_AUTHORIZATION: "test-consumer-token",
+            REPIN_REPOSITORY: repository,
+            GITHUB_RUN_ID: "123456789",
+            GIT_ALLOW_PROTOCOL: "file",
             GITHUB_STEP_SUMMARY: summaryPath,
             RUNNER_TEMP: path.join(root, "runner-temp"),
             TEST_EVENTS: events,
             TEST_PR_STATE: prState,
+            TEST_REMOTE_ROOT: path.join(root, "remote"),
             TEST_CLONE_BASE: `file://${path.join(root, "remote")}`
           }
         }

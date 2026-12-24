@@ -53,6 +53,12 @@ configured by `actions/checkout`; workflow policy tests reject credentialed
 GitHub HTTPS URLs and direct `${{ secrets.* }}` or `${{ github.token }}`
 interpolation in shell scripts.
 
+After release authorization, `Repin consumer lock references` offers the
+update to enrolled repositories. For one reviewed offer, dispatch on
+protected `main` with the exact enrolled `owner/repository`. This requires
+a manual merge. The daily run and explicit `all` request auto-merge for
+new offers. See [consumer adoption](docs/operations-runbook.md#consumer-repin-automation).
+
 ## Consumer Workflow Pattern
 
 See [consumer enrollment](docs/consumer-enrollment.md) for the repeatable

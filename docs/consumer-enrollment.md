@@ -93,12 +93,15 @@ before marking the draft ready. Only a reviewed merge to protected
 and `approvedReturnShas` in `unity-enrollment-policy.json` and updates
 `publishedRelease` in `docs/operations-facts.json`.
 
-The scheduled `Repin consumer lock references` workflow proposes the
-newest authorized release to enrolled repositories. Each pull request
-moves the repository's lock action references to that release.
-The automation enables auto-merge on every offer it opens, so GitHub merges
-the offer once every required check and merge rule passes; no click is
-needed. The merge gates stay with the consumer: a repository can turn off its
+After authorization, `Repin consumer lock references` can open pull
+requests for the new release. Dispatch it on protected `main`.
+Set `repository` to the exact enrolled `owner/repository` to request one
+offer for manual merge. The workflow limits its token to that repository.
+Existing offers stay untouched on this path.
+
+The daily run and a dispatch with `repository` set to `all` cover every
+enrolled repository. They request auto-merge on each new offer.
+The consumer's checks and merge rules apply. A repository can turn off its
 `Allow auto-merge` setting, or disable auto-merge on one offer, and merge by
 hand. The automation requests auto-merge once, when it opens the offer; it
 never re-enables it on a later run, so a consumer who disables auto-merge
@@ -108,12 +111,16 @@ gap. A closed repin offer stays closed: the automation never re-offers that
 repin, and it leaves the repin branch untouched. A consumer close is a
 decline; a manual reopen can restore the offer. A newer authorized release
 can receive a new repin pull request. When no permitted lock-pin change remains
-to reach the authorized release, the automation closes every open offer
-whose head branch matches its `automation/repin-lock-<short sha>` name.
-The run summary records the count, and the offer branches stay untouched.
+in an all-repository run, the automation closes superseded offers from
+the automation App. It checks the enrolled base, the same repository
+and the `automation/repin-lock-<short sha>` branch. The run summary
+records the count. The offer branches stay untouched.
 A repin branch without a pull request is
-reused only when its content matches the current repin exactly; the
-automation never force-updates it. A workflow file listed in a reviewed
+reused only when it has one commit on the checked default branch.
+Its files must match the current repin exactly.
+The automation never force-updates it. The consumer's default branch
+must match the registry. Git must preserve the original bytes and file
+modes outside the reviewed rewrite. A workflow file listed in a reviewed
 `repinExceptions` policy entry keeps its
 current pin; the pull request body names each preserved file and its review
 expiry. Some consumer files derive their content from the pin: copyable
@@ -123,7 +130,8 @@ names each such file and one mechanical rewrite mode (`pin-lines`,
 `pin-literal`, or `policy-snapshot`). A policy checkout `ref:` is not one
 of these files: the workflow rewrite moves it where it stands, and its own
 paragraph below states the rule. The repin pull request moves those files with the
-pins, so the offered commit is complete. A companion path may be under
+pins, so the offered commit is complete. Use a regular file with no
+linked parent directories. A companion path may be under
 `.github/`. It must not name a `.yml` or `.yaml` file there, whatever
 its case, because the `uses:` pin rewrite walks every lowercase-named
 one and a second writer on one file is a second reading of one pin. The
@@ -361,9 +369,9 @@ pin update; the offered commit would be incomplete and the consumer contract
 tests would stay red. Dependabot can propose a release before authorization.
 That pin fails as `unapproved-lock-ref`. If the central review approves
 that exact SHA, rebase and check the complete update again.
-After the consumer merges a complete update to an approved SHA, the
-next repin run closes a superseded central offer. It leaves Dependabot
-pull requests alone.
+When no permitted pin changes remain, the next all-repository run
+can close a superseded central offer. It leaves Dependabot pull
+requests alone.
 
 ## Workflow contract
 
