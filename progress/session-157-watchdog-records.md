@@ -76,6 +76,27 @@ PowerShell 7.6.0. Three focused tests failed before the fixes.
   A synthetic string ID passed a numeric comparison. Require an exact
   integer ID. The revised tests check both hosts, the event limit,
   field access, selector disposal and the order of log reads.
+- Two review fixtures failed separately. A retry loop lost its summary
+  on an attached decrement. A colon-bound parameter lost its name.
+  Keep the decrement attached to a plain counter at the start of
+  a simple expression.
+  Keep only the fixed cmdlet parameter and hide its bound value.
+  Bare markers, split dashes and ambiguous values still yield only
+  the digest and a fixed status.
+- Nested commands lost outer flags or exposed inner flags after a
+  group. Restore the outer command at the matching delimiter. A
+  closing brace in an argument cannot start a new command.
+  Separate fixtures exposed fixed variable names in colon-bound
+  data and rejected spaces after the colon. Hide one simple value
+  even for unknown commands and parameters. Accept spaces and tabs.
+  Refuse comments, continuations and incomplete bindings.
+- A script block argument let a literal `catch` and exception type
+  appear as a handler. An unknown command also exposed `while` after
+  a hashtable. Keep the control header with its matching group.
+  Synthetic checks now distinguish argument data from nested handlers,
+  conditional branches and `do` loops. A follow-up fixture lost
+  `if` and `try` on the right of a simple variable assignment.
+  Recognize both after a checked `=`. Keep command arguments private.
 
 No test reads a Windows log. Query and disposal tests use a replacement
 reader. Only an approved inspection can establish actual record access.

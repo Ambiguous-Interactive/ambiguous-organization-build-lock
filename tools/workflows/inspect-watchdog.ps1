@@ -205,7 +205,7 @@ function Get-RedactedScript([byte[]]$Bytes) {
 | (?<newline> \r\n? | \n )
 | (?<quoted> '(?: '' | [^'] )*' | "(?: "" | \x60[\s\S] | [^"\x60] )*" )
 | (?<unsupported> <\# | @["'] | ["'] )
-| (?<variable> \$(?: \{ [^}\r\n]+ \} | [\w?:]+ ) )
+| (?<prefix> -- )? (?<variable> \$(?: \{ [^}\r\n]+ \} | [\w?:]+ ) ) (?<postfix> -- )?
 | (?<type> \[ [a-z][\w.]* \] )
 | (?: [a-z]: | \.{1,2} | \w+ ) [\\/] [^\s"'()\[\]{},;\x60|&$]+
 | (?: --? )? [\w][\w-]* (?: \.(?:exe|dll|ps1) )?
@@ -259,10 +259,16 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
 [IO.FileMode] [System.IO.FileMode] [IO.FileAccess] [System.IO.FileAccess] [IO.FileShare] [System.IO.FileShare]
 '@
     $actions = Get-CanonicalWords 'Stop Continue SilentlyContinue Ignore'
-    $openDepth = -1
     $aliases = @{}
     $pairs = @{ '(' = ')'; '@(' = ')'; '[' = ']'; '{' = '}'; '@{' = '}' }
-    $expected = [Collections.Generic.Stack[string]]::new()
+    # Carry a control header through only its own matching group.
+    $afterGroup = @{
+        'if (' = 'condition'; 'elseif (' = 'condition'; 'condition {' = 'afterIf'
+        'try {' = 'afterTry'; 'catch {' = 'afterTry'; 'typedCatch {' = 'afterTry'
+        'do {' = 'afterDo'
+    }
+    $control = ''
+    $expected = [Collections.Generic.Stack[hashtable]]::new()
     $script = [Text.StringBuilder]::new()
     $count = 0
     $previous = ''
@@ -279,10 +285,12 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
         if (!$token.Groups['quoted'].Success -and $token.Value.Contains([char]96) -and
             $token.Value -notmatch '\A\x60\r?\n\z') { throw 'Unsupported hook text.' }
         if ($token.Groups['skip'].Success) {
+            if ($previous -eq ':' -and $token.Value -match '[^ \t]') { throw 'Unsupported hook text.' }
             if ($continued -and $token.Value.Contains([char]10)) { throw 'Unsupported hook text.' }
             continue
         }
         if ($token.Groups['comment'].Success) {
+            if ($previous -eq ':') { throw 'Unsupported hook text.' }
             # A hash inside a bare argument does not start a comment.
             if ($token.Index -gt 0 -and $source[$token.Index - 1] -notmatch '[ \t\r\n;]') {
                 throw 'Unsupported hook text.'
@@ -333,18 +341,19 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
         } elseif ($value -in '=', '+=' -and !$assignmentTarget) {
             # A bare argument such as tag=value cannot start an expression.
             throw 'Unsupported hook text.'
-        } elseif ($pairs.ContainsKey($value)) {
-            if ($expected.Count -ge 128) { throw 'Too much nesting.' }
-            $expected.Push($pairs[$value])
-        } elseif ($value -in ')', ']', '}') {
-            if (!$expected.Count -or $expected.Pop() -ne $value) { throw 'Unbalanced hook text.' }
         }
         # Also recognize case-sensitive and case-insensitive comparisons.
         $continued = !$quote -and ($continuations.ContainsKey($value) -or
             ($value -match '\A-[ci]([a-z]+)\z' -and $continuations.ContainsKey('-' + $Matches[1])))
         $assignmentTarget = $previous -in '', ';', '{' -and $token.Groups['variable'].Success -and
             $value -match '\A\$(?:env:)?[a-z_][a-z_0-9]*\z'
-        $statementStart = $previous -in '', ';', '|', '||', '&&', '{', '}', '(', '@(', '&'
+        # A script block or hashtable argument cannot start a handler.
+        $continuation = !$quote -and (
+            ($control -eq 'afterTry' -and $value -in 'catch', 'finally') -or
+            ($control -eq 'afterIf' -and $value -in 'elseif', 'else') -or
+            ($control -eq 'afterDo' -and $value -eq 'while'))
+        $statementStart = $continuation -or $previous -in '', ';', '|', '||', '&&', '{', '(', '@(', '&' -or
+            (!$quote -and $previous -eq '=' -and $value -in 'if', 'try')
         # A checked assignment or return can also start a command. A
         # quoted path in either position is still a data value.
         $commandStart = $statementStart -or $previous -in '=', '+=', 'return'
@@ -352,18 +361,60 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
             $flags = $null
             $process = $false
         }
+        # Nested commands have their own parameters. Restore the outer
+        # command only when the matching group ends.
+        $nextControl = ''
+        if (!$quote -and $pairs.ContainsKey($value)) {
+            if ($expected.Count -ge 128) { throw 'Too much nesting.' }
+            $expected.Push(@{
+                Close = $pairs[$value]
+                Flags = $flags
+                Process = $process
+                FileOpen = $value -eq '(' -and $previous -eq 'Open'
+                Control = $afterGroup["$control $value"]
+            })
+            $flags = $null
+            $process = $false
+        } elseif (!$quote -and $value -in ')', ']', '}') {
+            if (!$expected.Count -or $expected.Peek().Close -ne $value) { throw 'Unbalanced hook text.' }
+            $outer = $expected.Pop()
+            $flags = $outer.Flags
+            $process = $outer.Process
+            $nextControl = $outer.Control
+        } elseif ($control -eq 'catch' -and $token.Groups['type'].Success) {
+            $nextControl = 'typedCatch'
+        }
         $filePosition = ($commandStart -and !$quote) -or $previous -in '&', 'dotnet' -or
             ($process -and $previous -eq '-FilePath')
         $expressionStart = $commandStart -or $previous -in 'exit', 'throw', 'catch'
-        if (!$quote -and $value -eq '(' -and $previous -eq 'Open') { $openDepth = $expected.Count }
-        if ($expected.Count -lt $openDepth) { $openDepth = -1 }
         $adjacent = $token.Index -eq $lastEnd
         $lastEnd = $token.Index + $token.Length
         # A suffix on a variable or string can look like a flag.
-        $argument = $token.Index -gt 0 -and $source[$token.Index - 1] -match '[ \t]' -and
-            ($lastEnd -eq $source.Length -or $source[$lastEnd] -match '[ \t\r\n;|&)}]')
-        # A variable or other suffix can extend a partial filename.
-        if ($filePosition -and ($lastEnd -eq $source.Length -or $source[$lastEnd] -match '[ \t\r\n;|&)}]') -and
+        $argumentStart = $token.Index -gt 0 -and $source[$token.Index - 1] -match '[ \t]'
+        $argumentEnd = $lastEnd -eq $source.Length -or $source[$lastEnd] -match '[ \t\r\n;|&)}]'
+        # A decrement must touch one plain variable in expression position.
+        $prefix = $token.Groups['prefix'].Success
+        $postfix = $token.Groups['postfix'].Success
+        if ($prefix -or $postfix) {
+            $value = $token.Groups['variable'].Value
+            if (($prefix -and $postfix) -or $value -cnotmatch '\A\$[A-Za-z_][A-Za-z_0-9]*\z' -or
+                $previous -notin '', ';', '{', '(', '@(', '=', '+=', 'return' -or !$argumentEnd) {
+                throw 'Unsupported hook text.'
+            }
+        }
+        # A colon-bound value is private even for an unknown parameter
+        # or command. Require one complete value before the next argument.
+        if ($previous -eq ':') {
+            if (!$argumentEnd -or (!$quote -and $value[0] -notmatch '[a-z0-9_$]')) { throw 'Unsupported hook text.' }
+            $label = '<redacted>'
+        } elseif (!$quote -and $value.StartsWith('-') -and !$argumentEnd -and $source[$lastEnd] -eq ':') {
+            if ($lastEnd + 1 -ge $source.Length -or $source[$lastEnd + 1] -eq ':') {
+                throw 'Unsupported hook text.'
+            }
+            $label = if ($argumentStart -and $flags -and $flags.ContainsKey($value) -and $parameters.ContainsKey($value)) {
+                $parameters[$value]
+            } else { '<redacted>' }
+        } elseif ($filePosition -and $argumentEnd -and
             $value -match '(?:\A|[\\/])(DockerRunnerWatchdog\.(?:exe|dll))\z') {
             $label = $binaries[$Matches[1]]
         } elseif ($quote) {
@@ -376,18 +427,22 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
             $label = $aliases[$value]
         } elseif ($expectVerb -and $verbs.ContainsKey($value)) {
             $label = $verbs[$value]
-        } elseif ($flags -and $argument -and $flags.ContainsKey($value)) {
+        } elseif ($flags -and $argumentStart -and $argumentEnd -and $flags.ContainsKey($value)) {
             $label = $flags[$value]
-        } elseif ($flags -and $argument -and $previous -in '-ErrorAction', '-EA' -and $actions.ContainsKey($value)) {
+        } elseif ($flags -and $argumentStart -and $argumentEnd -and $previous -in '-ErrorAction', '-EA' -and $actions.ContainsKey($value)) {
             $label = $actions[$value]
-        } elseif ($openDepth -eq $expected.Count -and $previous -eq ',' -and $fileArguments.ContainsKey($value)) {
+        } elseif ($expected.Count -and $expected.Peek().FileOpen -and $previous -eq ',' -and $fileArguments.ContainsKey($value)) {
             $label = $fileArguments[$value]
         } elseif ($expressionStart -and $token.Groups['type'].Success -and $types.ContainsKey($value)) {
             $label = $types[$value]
         } elseif ($adjacent -and $expectMember -and $members.ContainsKey($value)) {
             $label = $members[$value]
-        } elseif ($statementStart -and $statements.ContainsKey($value)) {
+        } elseif ($statementStart -and $statements.ContainsKey($value) -and
+            ($continuation -or $value -notin 'catch', 'finally', 'else', 'elseif')) {
             $label = $statements[$value]
+            if ($label -in 'try', 'catch', 'if', 'elseif', 'do' -and $previous -notin '&', '|', '||', '&&') {
+                $nextControl = $label
+            }
         } elseif ($commandStart -and $launchers.ContainsKey($value)) {
             $label = $launchers[$value]
         } elseif ($commandStart -and $cmdlets.ContainsKey($value)) {
@@ -406,10 +461,13 @@ post-job post-job.ps1 job-completed runner-completed complete completion complet
         $receiver = ''
         if ($expressionStart -and $token.Groups['variable'].Success) { $receiver = '.' }
         if ($types.ContainsKey($label)) { $receiver = '::' }
+        if ($prefix) { $label = '--' + $label }
+        if ($postfix) { $label += '--' }
+        $control = $nextControl
         $previous = $label
         $null = $script.Append($quote).Append($label).Append($quote).Append(' ')
     }
-    if ($expected.Count) { throw 'Unbalanced hook text.' }
+    if ($previous -eq ':' -or $expected.Count) { throw 'Unbalanced hook text.' }
     return $script.ToString()
 }
 
