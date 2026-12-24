@@ -84,6 +84,40 @@ Authorization still requires a protected merge.
   All 35 stable `v1` tags in the local checkout followed that order on
   base `38ddb500a3`. This check cannot prove the original publishing SHA.
   The PR now asks the reviewer to compare it with the publishing run.
+- Review of #455 found a ready PR after `main` changed during creation.
+  The script stopped before CI but left the offer ready. A local
+  simulation reproduced this. The first repair created a draft, checked
+  it and marked it ready. It passed 29 checks. Independent review then
+  reproduced a change during that last request. Three uncertain reads
+  left the offer ready. Remove automatic promotion. Only a reviewer
+  marks the verified draft ready. Merging remains the approval.
+- A lost receipt and an empty listing removed an accepted draft's branch.
+  Use one writer request. Check the HTTP result and PR identity privately.
+  Limit session 078 cleanup to verified 401 or 403 refusals. Recheck
+  the listing and the exact branch lease. Keep uncertain offers.
+- In local tests a moved tag and a deleted tag still started CI.
+  Malformed or foreign history also changed the decision. Check both
+  tag objects again. Require one matching writer and PR identity for
+  any existing offer or decline. Leave verified open offers untouched.
+- Four more tests exposed mode, filter and index changes. Verify the
+  commit parent, both file modes, exact bytes and changed paths on
+  new and existing offers. All four then passed. These tests use a
+  local remote and a simulated API. Refs can still move after a check.
+- Ten linked checkouts changed disposable copies outside the working
+  tree. Check the `docs` directory and both single-link files before
+  discovery and after checkout. Write only through the checked handles.
+  All ten copies stayed unchanged in the repeat tests.
+- Four local tests still started CI after another stable tag changed.
+  New aliases on either selected commit can change the consumer target.
+  Compare every stable tag object with the full checkout. All 19 focused
+  cases then passed, including empty and failed reads. Changes to `v1`
+  and prereleases still passed the offer checks.
+- Review also simulated a manual PR on the same commit during an
+  explicit refusal. A stale empty list let cleanup delete its branch.
+  Keep the #244 cleanup contract for the single writer. The exact lease
+  protects changed commits. No list check can make PR discovery and
+  branch deletion atomic. Operators must leave the branch unchanged and
+  must not open another PR from it until the job finishes.
 - Keep the existing operations guidance. Its requirement to synchronize
   live facts already covers this case. Keep the release-specific history
   rule in the runbook and regression tests.

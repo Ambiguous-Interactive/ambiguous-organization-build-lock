@@ -79,7 +79,8 @@ test("release authorization stays a reviewed human merge decision", () => {
   assert.match(script, /approvedLockShas/);
   assert.match(script, /approvedReturnShas/);
   assert.match(script, /is already authorized/);
-  assert.match(script, /GH_TOKEN="\$\{RELEASE_AUTHORIZATION:\?RELEASE_AUTHORIZATION is required\}"/);
+  assert.match(script, /GH_TOKEN: process\.env\.RELEASE_AUTHORIZATION/);
+  assert.match(script, /\$\{RELEASE_AUTHORIZATION:\?RELEASE_AUTHORIZATION is required\}/);
   assert.doesNotMatch(script, /git push (?:--force |origin --delete )/);
   assert.ok(script.includes('--force-with-lease="${branch_ref}:" origin "${offer_sha}:${branch_ref}"'));
   assert.ok(script.includes('--force-with-lease="${branch_ref}:${offer_sha}" origin ":${branch_ref}"'));
@@ -87,8 +88,11 @@ test("release authorization stays a reviewed human merge decision", () => {
   assert.match(script, /git checkout -B "\$\{branch\}" "\$\{main_sha\}"/);
   assert.match(script, /before any file mutation/);
   assert.match(script, /git commit -m "chore: authorize v\$\{RELEASE_VERSION\} adoption"/);
-  assert.match(script, /gh pr create/);
-  assert.match(script, /gh pr create \\\n  --base main \\/);
+  assert.match(script, /"POST", "--include", "--input", "-"/);
+  assert.match(script, /"GET", "-f", "state=all"/);
+  assert.match(script, /base: "main", draft: true/);
+  assert.match(script, /mark .*ready/i);
+  assert.doesNotMatch(script, /gh pr |markPullRequestReadyForReview|convertPullRequestToDraft/);
   assert.match(script, /gh workflow run "Build lock CI" --ref "\$\{branch\}"/);
   assert.match(script, /merge = the authorization decision/);
   assert.match(script, /credential-bearing return path/);
@@ -99,7 +103,7 @@ test("release authorization stays a reviewed human merge decision", () => {
   const rawTokenUse = script.match(/^\s*(?:(?!GH_TOKEN).)*token/gim) || [];
   assert.deepEqual(rawTokenUse, []);
   const checkoutLine = script.match(/git checkout -B "\$\{branch\}".*/)[0];
-  const mutationLine = script.indexOf('release_record "${previous_sha}"');
+  const mutationLine = script.indexOf('\nrelease_record "${previous_sha}"\n');
   assert.notEqual(mutationLine, -1);
   assert.ok(script.indexOf(checkoutLine) < mutationLine, "branch checkout must precede policy mutation");
 });

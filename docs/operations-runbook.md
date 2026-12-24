@@ -151,9 +151,11 @@ lifecycle.
 
 Run `Auto release` from protected `main`. The authorization step checks
 the checkout against the current remote commit. The policy and release
-record must match that commit. The step checks `main` again before it
-pushes an offer, opens a PR against `main` or requests CI. If `main`
-changes, start a new run from its current tip.
+record must match that commit. The step checks `main` and all stable
+release tag objects before it pushes an offer, creates a draft or
+requests CI. A new alias can change the target. The major alias and
+prerelease tags do not select a release.
+If `main` changes before the push, start a new run from its current tip.
 
 Each release authorization PR must update `publishedRelease` and the two
 standard allowlists together. Verify both tags on the remote. The new tag
@@ -167,13 +169,29 @@ A commit from a merged side branch does not qualify. Before you merge,
 compare the proposed SHA with the original publishing run. A tag can
 move to another valid commit on that path before a retry checks it out.
 
-If PR creation stops after the push and `main` has not changed, retry
-from `main`. The retry can reuse the original branch when only the
-commit times differ. It checks
-the tree, parent, identities and message. Never overwrite a different
-branch. Compare its history with the proposed authorization before recovery.
-The workflow can delete only a branch it created in this attempt. It must
-see no open PR and the exact commit it pushed.
+The writer App creates a draft. The workflow verifies the PR receipt,
+writer, branches and commits before requesting `Build lock CI`. A retry
+checks an open draft or ready PR without changing it. Stop if the PR
+history is ambiguous or the offer differs from the expected commit.
+
+The reviewer marks the draft ready. First verify the publication,
+both release tags and the offer against current `main`. Check the two
+files and the CI result on the exact head. Run `Build lock CI` manually
+if the request failed. Keep a stale offer in draft. Update the same
+draft if needed and repeat the checks. Closing without merge declines
+the release and stops automatic offers.
+
+A lost response can hide an accepted PR. Check for the draft before
+retrying. If no PR exists and `main` has not changed, retry from `main`.
+The retry checks the tree, parent, identities and message. Only commit
+times can differ. Never overwrite a different branch. Only a confirmed
+HTTP 401 or 403 refusal permits automatic cleanup. The workflow must
+also confirm an empty PR listing and the exact branch it just created.
+
+While `Auto release` runs, do not change its `release-authorization/`
+branch or open another PR from it. Wait for the job to finish before
+manual recovery. Checking for PRs and deleting a branch are separate
+operations. A new PR can use the same commit before it appears in the list.
 
 Check the previous record against
 the highest stable version tag on an approved lock commit. That commit

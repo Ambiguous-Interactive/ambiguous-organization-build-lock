@@ -832,7 +832,13 @@ function releaseAuthorizationHarness(t, {
   declinedPrs = false,
   advanceAuthorizationOnCreate = false,
   advanceMainOnCreate = false,
-  prCreateStatus = "0",
+  moveTagOnCreate = "",
+  deleteTagOnCreate = "",
+  tagObjectOnCreate = "",
+  competingDraft = false,
+  pullResponse = ".",
+  prCreateStatus = "201",
+  missingWriter = false,
   unreadablePolicy = false,
   unreadablePolicyOnOfferCheckout = false,
   escapedSurrogatePolicy = false,
@@ -944,45 +950,67 @@ function releaseAuthorizationHarness(t, {
   fs.mkdirSync(prState);
   fs.writeFileSync(events, "");
   fs.writeFileSync(releasesPayload, JSON.stringify(publishedReleases));
-  fs.writeFileSync(path.join(prState, "open"), "0\n");
-  fs.writeFileSync(path.join(prState, "closed"), `${declinedPrs ? 1 : 0}\n`);
+  const created = path.join(prState, "created.json");
+  const list = path.join(prState, "list.json");
+  const repo = "Ambiguous-Interactive/ambiguous-organization-build-lock";
+  const pull = {
+    number: 123, html_url: `https://github.com/${repo}/pull/123`, state: "open", draft: true, merged_at: null,
+    user: { login: "ambiguous-build-lock-automation[bot]", id: 302719301 },
+    base: { repo: { full_name: repo }, ref: "main", sha: gitRun(work, "rev-parse", "HEAD") },
+    head: { repo: { full_name: repo }, ref: "release-authorization/v1.15.0", sha: shasByTag.get("v1.15.0") }
+  };
+  if (declinedPrs) fs.writeFileSync(list, JSON.stringify([{ ...pull, state: "closed", draft: false }]));
+  fs.writeFileSync(path.join(prState, "template.json"), JSON.stringify(pull));
   writeExecutable(path.join(shims, "gh"), [
     "#!/usr/bin/env bash",
     "set -euo pipefail",
     'printf \'gh %s\\n\' "$*" >> "${TEST_EVENTS}"',
-    'if [ "$1" = "api" ]; then',
-    '  program=""',
-    '  previous=""',
-    '  for argument in "$@"; do',
-    '    if [ "${previous}" = "--jq" ]; then program="${argument}"; fi',
-    '    previous="${argument}"',
-    "  done",
-    '  exec jq "${program}" "${TEST_RELEASES_PAYLOAD}"',
-    "fi",
-    'if [ "$1" = "pr" ] && [ "$2" = "list" ]; then',
-    '  state="open"',
-    '  previous=""',
-    '  for argument in "$@"; do',
-    '    if [ "${previous}" = "--state" ]; then state="${argument}"; fi',
-    '    previous="${argument}"',
-    "  done",
-    '  cat "${TEST_PR_STATE}/${state}"',
-    "  exit 0",
-    "fi",
-    'if [ "$1" = "pr" ] && [ "$2" = "create" ]; then',
+    'dir="$TEST_PR_STATE"',
+    'pr="$dir/created.json"',
+    'if [[ "$1 $2" == "workflow run" ]]; then',
+    '  [[ "$GH_TOKEN" == test-github-token ]] || exit 65',
+    '  exit 0',
+    'fi',
+    '[[ "$1" == api ]] || exit 64',
+    'if [[ "$2" == "repos/$GITHUB_REPOSITORY/releases?per_page=30" ]]; then',
+    '  [[ "$3" == --jq ]] || exit 64',
+    '  exec jq "$4" "$TEST_RELEASES_PAYLOAD"',
+    'fi',
+    '[[ "$2" == "repos/$GITHUB_REPOSITORY/pulls" && "$3" == --method ]] || exit 64',
+    'if [[ "$4" == GET ]]; then',
+    '  [[ "$GH_TOKEN" == test-github-token && " $* " == *" -f state=all -f head=Ambiguous-Interactive:release-authorization/v1.15.0 -f per_page=100 "* ]] || exit 65',
+    '  if [[ -f "$dir/list.json" ]]; then cat "$dir/list.json"; elif [[ -f "$pr" ]]; then jq -s . "$pr"; else echo "[]"; fi',
+    '  exit 0',
+    'fi',
+    '[[ "$4 $5 $6 $7" == "POST --include --input -" && "$GH_TOKEN" == "$RELEASE_AUTHORIZATION" ]] || exit 65',
+    'cat > "$dir/request.json"',
+    'jq -e \'.draft == true and .head == "release-authorization/v1.15.0" and .base == "main" and (.title | startswith("Authorize v1.15.0"))\' "$dir/request.json" >/dev/null',
+    'status="$TEST_PR_CREATE_STATUS"',
+    'if [[ "$status" == 201 || "$status" == lost || "$status" == ambiguous || "$TEST_COMPETING_DRAFT" == true ]]; then',
+    '  tip="$(git --git-dir="' + remotePath + '" rev-parse refs/heads/release-authorization/v1.15.0)"',
+    '  jq --arg tip "$tip" \'.head.sha=$tip\' "$dir/template.json" > "$pr"',
+    'fi',
     ...(advanceAuthorizationOnCreate ? [
-      '  git commit --quiet --allow-empty -m "New work"',
-      '  git push --quiet origin HEAD:refs/heads/release-authorization/v1.15.0'
+      'git commit --quiet --allow-empty -m "New work"',
+      'git push --quiet origin HEAD:refs/heads/release-authorization/v1.15.0'
     ] : []),
     ...(advanceMainOnCreate ? [
-      '  git --git-dir="' + remotePath + '" update-ref refs/heads/main refs/heads/advanced-main'
+      'git --git-dir="' + remotePath + '" update-ref refs/heads/main refs/heads/advanced-main'
     ] : []),
-    '  exit "${TEST_PR_CREATE_STATUS}"',
-    "fi",
-    'if [ "$1" = "workflow" ] && [ "$2" = "run" ]; then',
-    "  exit 0",
-    "fi",
-    "exit 64"
+    ...(moveTagOnCreate ? ['git --git-dir="' + remotePath + '" tag -f ' + moveTagOnCreate + ' v1.12.1 >/dev/null'] : []),
+    ...(deleteTagOnCreate ? ['git --git-dir="' + remotePath + '" tag -d ' + deleteTagOnCreate + ' >/dev/null'] : []),
+    ...(tagObjectOnCreate ? ['git --git-dir="' + remotePath + '" update-ref refs/tags/' + tagObjectOnCreate + ' refs/tags/replacement'] : []),
+    'echo "PRIVATE-API-DETAIL" >&2',
+    'if [[ "$status" == lost ]]; then exit 1; fi',
+    'if [[ "$status" == 201 || "$status" == ambiguous ]]; then',
+    '  printf "HTTP/2.0 201 Created\\nX-Fixture: PRIVATE-API-DETAIL\\r\\n\\r\\n"',
+    '  jq "$TEST_PULL_RESPONSE" "$pr"',
+    '  [[ "$status" == 201 ]] || exit 1',
+    '  exit 0',
+    'fi',
+    'printf "HTTP/2.0 %s Refused\\r\\nX-Fixture: PRIVATE-API-DETAIL\\r\\n\\r\\n" "$status"',
+    'echo \'{ "message": "PRIVATE-API-DETAIL" }\' | jq "$TEST_PULL_RESPONSE"',
+    'exit 1'
   ].join("\n"));
 
   return {
@@ -990,6 +1018,9 @@ function releaseAuthorizationHarness(t, {
     remotePath,
     work,
     events,
+    created,
+    list,
+    pull,
     shasByTag,
     run: (version = "", publishedSha = "", createStatus = prCreateStatus) => childProcess.spawnSync("bash", [authorizationScriptPath], {
       cwd: work,
@@ -1004,10 +1035,12 @@ function releaseAuthorizationHarness(t, {
         RELEASE_VERSION: version,
         PUBLISHED_RELEASE_SHA: publishedSha,
         GH_TOKEN: "test-github-token",
-        RELEASE_AUTHORIZATION: "test-release-token",
+        RELEASE_AUTHORIZATION: missingWriter ? "" : "test-release-token",
         TEST_EVENTS: events,
         TEST_RELEASES_PAYLOAD: releasesPayload,
         TEST_PR_STATE: prState,
+        TEST_COMPETING_DRAFT: String(competingDraft),
+        TEST_PULL_RESPONSE: pullResponse,
         TEST_PR_CREATE_STATUS: String(createStatus)
       }
     })
