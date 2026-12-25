@@ -29,8 +29,12 @@
       "expiresAt": "2026-12-25T05:18:25.787Z",
       "runnerId": "DAD-MACHINE",
       "jobId": "159820114964"
-    },
+    }
+  ],
+  "queue": [],
+  "reservations": [
     {
+      "reservationId": "02a2b5ff-73dc-4e34-a4ab-9909f0464804",
       "holderId": "Ambiguous-Interactive/IshoBoy:51695304022:build:isho-build",
       "repository": "Ambiguous-Interactive/IshoBoy",
       "workflow": "Build and Deploy to Steam",
@@ -38,15 +42,13 @@
       "runId": "51695304022",
       "runAttempt": "1",
       "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/51695304022",
-      "queuedAt": "2026-12-25T01:20:59.394Z",
-      "acquiredAt": "2026-12-25T01:21:01.090Z",
-      "expiresAt": "2026-12-25T05:21:01.090Z",
       "runnerId": "ELI-MACHINE",
-      "jobId": "159803704936"
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-25T01:24:03.229Z",
+      "availableAt": "2026-12-25T01:24:04.229Z"
     }
   ],
-  "queue": [],
-  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2026-12-25T01:21:01.090Z"
+  "updatedAt": "2026-12-25T01:24:03.230Z"
 }
