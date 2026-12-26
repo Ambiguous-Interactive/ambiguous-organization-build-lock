@@ -2,34 +2,20 @@
   "schemaVersion": 5,
   "lock": "wallstop-organization-builds",
   "holder": {
-    "holderId": "Ambiguous-Interactive/IshoBoy:51860509586:unity-validation:isho-ci",
-    "repository": "Ambiguous-Interactive/IshoBoy",
-    "workflow": "Unity CI Validation",
-    "job": "unity-validation",
-    "runId": "51860509586",
-    "runAttempt": "2",
-    "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/51860509586",
-    "queuedAt": "2026-12-26T00:21:49.287Z",
-    "acquiredAt": "2026-12-26T00:21:52.336Z",
-    "expiresAt": "2026-12-26T04:21:52.336Z",
-    "runnerId": "DAD-MACHINE",
-    "jobId": "160352145564"
+    "holderId": "Ambiguous-Interactive/unity-helpers:51856616605:unity-tests:6000.5.2f1",
+    "repository": "Ambiguous-Interactive/unity-helpers",
+    "workflow": "Unity Compatibility",
+    "job": "unity-tests",
+    "runId": "51856616605",
+    "runAttempt": "1",
+    "runUrl": "https://github.com/Ambiguous-Interactive/unity-helpers/actions/runs/51856616605",
+    "queuedAt": "2026-12-26T00:29:52.168Z",
+    "acquiredAt": "2026-12-26T00:29:54.092Z",
+    "expiresAt": "2026-12-26T04:29:54.092Z",
+    "runnerId": "ELI-MACHINE",
+    "jobId": "160327905963"
   },
   "holders": [
-    {
-      "holderId": "Ambiguous-Interactive/IshoBoy:51860509586:unity-validation:isho-ci",
-      "repository": "Ambiguous-Interactive/IshoBoy",
-      "workflow": "Unity CI Validation",
-      "job": "unity-validation",
-      "runId": "51860509586",
-      "runAttempt": "2",
-      "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/51860509586",
-      "queuedAt": "2026-12-26T00:21:49.287Z",
-      "acquiredAt": "2026-12-26T00:21:52.336Z",
-      "expiresAt": "2026-12-26T04:21:52.336Z",
-      "runnerId": "DAD-MACHINE",
-      "jobId": "160352145564"
-    },
     {
       "holderId": "Ambiguous-Interactive/unity-helpers:51856616605:unity-tests:6000.5.2f1",
       "repository": "Ambiguous-Interactive/unity-helpers",
@@ -46,7 +32,23 @@
     }
   ],
   "queue": [],
-  "reservations": [],
+  "reservations": [
+    {
+      "reservationId": "0ec2820d-3549-4eba-970b-1e23852669e7",
+      "holderId": "Ambiguous-Interactive/IshoBoy:51860509586:unity-validation:isho-ci",
+      "repository": "Ambiguous-Interactive/IshoBoy",
+      "workflow": "Unity CI Validation",
+      "job": "unity-validation",
+      "runId": "51860509586",
+      "runAttempt": "2",
+      "runUrl": "https://github.com/Ambiguous-Interactive/IshoBoy/actions/runs/51860509586",
+      "runnerId": "DAD-MACHINE",
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2026-12-26T00:32:46.702Z",
+      "availableAt": "2026-12-26T00:32:47.702Z"
+    }
+  ],
   "activeIncident": null,
-  "updatedAt": "2026-12-26T00:29:54.092Z"
+  "updatedAt": "2026-12-26T00:32:46.702Z"
 }
