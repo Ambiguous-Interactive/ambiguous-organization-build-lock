@@ -29,8 +29,12 @@
       "expiresAt": "2027-01-02T05:12:25.061Z",
       "runnerId": "ELI-MACHINE",
       "jobId": "164814825361"
-    },
+    }
+  ],
+  "queue": [],
+  "reservations": [
     {
+      "reservationId": "4202d195-006d-477c-b719-e75e5c41211f",
       "holderId": "Ambiguous-Interactive/DxMessaging:53226654817:process-cold:6000.6.0f1-process-cold",
       "repository": "Ambiguous-Interactive/DxMessaging",
       "workflow": "Unity Tests",
@@ -38,15 +42,13 @@
       "runId": "53226654817",
       "runAttempt": "1",
       "runUrl": "https://github.com/Ambiguous-Interactive/DxMessaging/actions/runs/53226654817",
-      "queuedAt": "2027-01-02T01:19:01.525Z",
-      "acquiredAt": "2027-01-02T01:19:03.221Z",
-      "expiresAt": "2027-01-02T05:19:03.221Z",
       "runnerId": "DAD-MACHINE",
-      "jobId": "164829822964"
+      "state": "cooldown",
+      "reason": "cleanup-confirmed",
+      "createdAt": "2027-01-02T01:30:04.459Z",
+      "availableAt": "2027-01-02T01:30:05.459Z"
     }
   ],
-  "queue": [],
-  "reservations": [],
   "activeIncident": null,
-  "updatedAt": "2027-01-02T01:19:03.222Z"
+  "updatedAt": "2027-01-02T01:30:04.459Z"
 }
